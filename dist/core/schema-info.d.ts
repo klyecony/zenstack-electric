@@ -4,30 +4,49 @@ export type TableRef = {
     schema?: string;
     name: string;
 };
-/** One hop through a to-one relation, expressed as `localColumn IN (SELECT remoteColumn FROM table ...)`. */
-export type Hop = {
-    /** relation field name on the source model (for messages) */
-    field: string;
-    fromModel: string;
-    toModel: string;
-    table: TableRef;
-    /** column on the source table */
-    localColumn: string;
-    /** column on the target table */
-    remoteColumn: string;
-    /** the source model holds the foreign key */
-    owned: boolean;
-    /** the related row can be missing (optional FK, or relation owned by the other side) */
-    canBeMissing: boolean;
-};
-/** A column of the model, reached through zero or more to-one relations. */
-export type ColumnPath = {
-    hops: Hop[];
+/** A plain column of a table. */
+export type Column = {
     model: string;
     field: string;
     column: string;
     type: string;
     nullable: boolean;
+    /** scalar list (`String[]`) */
+    array: boolean;
+    /**
+     * Set for enum columns: member name -> database value. Electric only compares
+     * enums after a cast to text, so these columns are emitted as `"col"::text`.
+     */
+    enumValues?: Record<string, string>;
+};
+/**
+ * One step from a table to a related table, expressed as
+ * `(local...) IN (SELECT remote... FROM table ...)`.
+ */
+export type Hop = {
+    /** relation field on the source model (for messages) */
+    field: string;
+    fromModel: string;
+    /** target model; undefined for the join table of an implicit many-to-many relation */
+    toModel?: string;
+    table: TableRef;
+    /** columns on the source table */
+    local: string[];
+    /** columns on the target table, same order as `local` */
+    remote: string[];
+    /** some local column can be NULL */
+    localNullable: boolean;
+    /** some remote column can be NULL */
+    remoteNullable: boolean;
+    /** the source table holds the foreign key */
+    owned: boolean;
+    /** to-one only: the related row can be missing (optional FK, or FK held by the other side) */
+    canBeMissing: boolean;
+    toMany: boolean;
+};
+/** A column reached through zero or more to-one relations. */
+export type ColumnPath = Column & {
+    hops: Hop[];
 };
 export declare function requireModel(schema: SchemaDef, model: string): ModelDef;
 export declare function requireField(schema: SchemaDef, model: string, field: string): FieldDef;
@@ -40,10 +59,22 @@ export declare function isColumnField(field: FieldDef): boolean;
 export declare function hasFieldReadPolicy(field: FieldDef): boolean;
 /** Reasons a whole model cannot be served as a shape, regardless of its policies. */
 export declare function modelBlocker(schema: SchemaDef, model: string): string | undefined;
-/** Resolves one to-one relation hop from `model` through `field`. */
-export declare function resolveHop(schema: SchemaDef, model: string, field: string): Hop;
-/** Resolves `a.b.c` starting at `model` into relation hops and a final column. */
-export declare function resolvePath(schema: SchemaDef, model: string, members: string[]): ColumnPath;
+export declare function columnInfo(schema: SchemaDef, model: string, field: string): Column;
+/**
+ * Resolves a relation field into hops: one hop for to-one and one-to-many
+ * relations, two hops (through the join table) for implicit many-to-many.
+ */
+export declare function resolveRelation(schema: SchemaDef, model: string, field: string): Hop[];
+/**
+ * Resolves `a.b.c` starting at `model` into to-one hops and a final column.
+ * A path that ends in a relation means that relation's id, as in ZenStack.
+ */
+export declare function resolvePath(schema: SchemaDef, model: string, members: readonly string[]): ColumnPath;
+/** Hops for the relation chain `a.b.c`, where every member is a relation. */
+export declare function resolveChain(schema: SchemaDef, model: string, members: readonly string[]): {
+    hops: Hop[];
+    model: string;
+};
 export declare function quoteIdent(name: string): string;
 export declare function quoteTable(table: TableRef): string;
 /** The `table` value Electric expects: `schema.table` or `table`. */

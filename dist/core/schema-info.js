@@ -20,6 +20,9 @@ export function requireField(schema, model, field) {
 export function tableOf(schema, model) {
     const def = requireModel(schema, model);
     const name = literalArg(def.attributes?.find((a) => a.name === '@@map'), 'name') ?? model;
+    return withSchema(schema, def, name);
+}
+function withSchema(schema, def, name) {
     const schemaAttr = def.attributes?.find((a) => a.name === '@@schema');
     const pgSchema = schemaAttr ? literalArg(schemaAttr, 'map') : schema.provider.defaultSchema;
     return pgSchema && pgSchema !== 'public' ? { schema: pgSchema, name } : { name };
@@ -53,57 +56,149 @@ export function modelBlocker(schema, model) {
         return `Electric needs PostgreSQL, the schema uses ${schema.provider.type}`;
     return undefined;
 }
-/** Resolves one to-one relation hop from `model` through `field`. */
-export function resolveHop(schema, model, field) {
+export function columnInfo(schema, model, field) {
+    const fieldDef = requireField(schema, model, field);
+    if (!isColumnField(fieldDef)) {
+        const what = fieldDef.relation ? 'a relation' : fieldDef.computed ? 'a computed field' : 'not a plain column';
+        throw new UnsupportedPolicyError(`"${model}.${field}" is ${what} and cannot be used as a value here`);
+    }
+    if (isTypedJson(schema, fieldDef)) {
+        throw new UnsupportedPolicyError(`"${model}.${field}" is a JSON field; Electric cannot filter on JSON`);
+    }
+    const enumDef = schema.enums?.[fieldDef.type];
+    return {
+        model,
+        field,
+        column: columnOf(fieldDef),
+        type: fieldDef.type,
+        nullable: !!fieldDef.optional,
+        array: !!fieldDef.array,
+        ...(enumDef ? { enumValues: enumDef.values } : {}),
+    };
+}
+function isTypedJson(schema, field) {
+    return field.type === 'Json' || !!schema.typeDefs?.[field.type];
+}
+function columnsOf(schema, model, fields) {
+    const defs = fields.map((f) => requireField(schema, model, f));
+    return { names: defs.map(columnOf), nullable: defs.some((d) => !!d.optional) };
+}
+/**
+ * Resolves a relation field into hops: one hop for to-one and one-to-many
+ * relations, two hops (through the join table) for implicit many-to-many.
+ */
+export function resolveRelation(schema, model, field) {
     const fieldDef = requireField(schema, model, field);
     const relation = fieldDef.relation;
     if (!relation)
         throw new UnsupportedPolicyError(`"${model}.${field}" is not a relation`);
-    if (fieldDef.array) {
-        throw new UnsupportedPolicyError(`"${model}.${field}" is a to-many relation; collection predicates (?[...], ![...], ^[...]) are not supported yet`);
-    }
     const toModel = fieldDef.type;
-    if (modelBlocker(schema, toModel)) {
-        throw new UnsupportedPolicyError(`relation "${model}.${field}" points to "${toModel}": ${modelBlocker(schema, toModel)}`);
+    const blocker = modelBlocker(schema, toModel);
+    if (blocker)
+        throw new UnsupportedPolicyError(`relation "${model}.${field}" points to "${toModel}": ${blocker}`);
+    if (fieldDef.originModel && fieldDef.originModel !== model) {
+        throw new UnsupportedPolicyError(`relation "${model}.${field}" is inherited from "${fieldDef.originModel}", which is not supported yet`);
     }
+    const table = tableOf(schema, toModel);
+    const toMany = !!fieldDef.array;
+    // this side holds the foreign key
     if (relation.fields && relation.references) {
-        if (relation.fields.length !== 1) {
-            throw new UnsupportedPolicyError(`relation "${model}.${field}" uses a compound foreign key, which is not supported yet`);
-        }
-        const fkField = requireField(schema, model, relation.fields[0]);
-        const pkField = requireField(schema, toModel, relation.references[0]);
-        return {
-            field,
-            fromModel: model,
-            toModel,
-            table: tableOf(schema, toModel),
-            localColumn: columnOf(fkField),
-            remoteColumn: columnOf(pkField),
-            owned: true,
-            canBeMissing: !!fkField.optional,
-        };
+        const local = columnsOf(schema, model, relation.fields);
+        const remote = columnsOf(schema, toModel, relation.references);
+        return [
+            {
+                field,
+                fromModel: model,
+                toModel,
+                table,
+                local: local.names,
+                remote: remote.names,
+                localNullable: local.nullable,
+                remoteNullable: remote.nullable,
+                owned: true,
+                canBeMissing: local.nullable,
+                toMany: false,
+            },
+        ];
     }
-    // The other side owns the foreign key (back side of a one-to-one).
     const opposite = relation.opposite ? requireField(schema, toModel, relation.opposite) : undefined;
     const oppRel = opposite?.relation;
+    // implicit many-to-many through a join table with columns A and B
+    if (toMany && opposite?.array)
+        return manyToMany(schema, model, field, toModel, opposite);
+    // the other side holds the foreign key (one-to-many, or the back side of a one-to-one)
     if (!oppRel?.fields || !oppRel.references) {
         throw new UnsupportedPolicyError(`cannot resolve the foreign key of relation "${model}.${field}"`);
     }
-    if (oppRel.fields.length !== 1) {
-        throw new UnsupportedPolicyError(`relation "${model}.${field}" uses a compound foreign key, which is not supported yet`);
-    }
-    return {
-        field,
-        fromModel: model,
-        toModel,
-        table: tableOf(schema, toModel),
-        localColumn: columnOf(requireField(schema, model, oppRel.references[0])),
-        remoteColumn: columnOf(requireField(schema, toModel, oppRel.fields[0])),
-        owned: false,
-        canBeMissing: true,
-    };
+    const local = columnsOf(schema, model, oppRel.references);
+    const remote = columnsOf(schema, toModel, oppRel.fields);
+    return [
+        {
+            field,
+            fromModel: model,
+            toModel,
+            table,
+            local: local.names,
+            remote: remote.names,
+            localNullable: local.nullable,
+            remoteNullable: remote.nullable,
+            owned: false,
+            canBeMissing: true,
+            toMany,
+        },
+    ];
 }
-/** Resolves `a.b.c` starting at `model` into relation hops and a final column. */
+/** Mirrors ZenStack's naming of implicit many-to-many join tables. */
+function manyToMany(schema, model, field, toModel, opposite) {
+    const relationName = requireField(schema, model, field).relation?.name;
+    const sorted = [model, toModel].sort();
+    let order;
+    if (model !== toModel)
+        order = sorted[0] === model ? ['A', 'B'] : ['B', 'A'];
+    else
+        order = [field, opposite.name].sort()[0] === field ? ['A', 'B'] : ['B', 'A'];
+    const [parentFk, otherFk] = order;
+    const parentIds = requireModel(schema, model).idFields;
+    const otherIds = requireModel(schema, toModel).idFields;
+    if (parentIds.length !== 1 || otherIds.length !== 1) {
+        throw new UnsupportedPolicyError(`many-to-many relation "${model}.${field}" needs single-field ids on both models`);
+    }
+    const joinName = relationName ? `_${relationName}` : `_${sorted[0]}To${sorted[1]}`;
+    const joinTable = withSchema(schema, requireModel(schema, model), joinName);
+    const parentPk = columnOf(requireField(schema, model, parentIds[0]));
+    const otherPk = columnOf(requireField(schema, toModel, otherIds[0]));
+    return [
+        {
+            field,
+            fromModel: model,
+            table: joinTable,
+            local: [parentPk],
+            remote: [parentFk],
+            localNullable: false,
+            remoteNullable: false,
+            owned: false,
+            canBeMissing: true,
+            toMany: true,
+        },
+        {
+            field,
+            fromModel: joinName,
+            toModel,
+            table: tableOf(schema, toModel),
+            local: [otherFk],
+            remote: [otherPk],
+            localNullable: false,
+            remoteNullable: false,
+            owned: true,
+            canBeMissing: false,
+            toMany: false,
+        },
+    ];
+}
+/**
+ * Resolves `a.b.c` starting at `model` into to-one hops and a final column.
+ * A path that ends in a relation means that relation's id, as in ZenStack.
+ */
 export function resolvePath(schema, model, members) {
     const hops = [];
     let current = model;
@@ -112,46 +207,53 @@ export function resolvePath(schema, model, members) {
         const fieldDef = requireField(schema, current, name);
         const last = i === members.length - 1;
         if (fieldDef.relation) {
-            const hop = resolveHop(schema, current, name);
+            if (fieldDef.array) {
+                throw new UnsupportedPolicyError(`"${current}.${name}" is a to-many relation and has no single value; use a collection predicate`);
+            }
+            const hop = resolveRelation(schema, current, name)[0];
             hops.push(hop);
-            current = hop.toModel;
+            current = fieldDef.type;
             if (last) {
-                // A bare relation used as a value means its id (ZenStack compares relations by id).
-                const idFields = requireModel(schema, current).idFields;
-                if (idFields.length !== 1) {
-                    throw new UnsupportedPolicyError(`comparing relation "${name}" needs a single id field on "${current}"`);
-                }
-                return toColumnPath(schema, hops, current, idFields[0]);
+                const idField = requireModel(schema, current).idFields[0];
+                if (!idField)
+                    throw new UnsupportedPolicyError(`model "${current}" has no id field`);
+                return finishPath(schema, hops, current, idField);
             }
             continue;
         }
         if (!last)
             throw new UnsupportedPolicyError(`"${current}.${name}" is not a relation`);
-        return toColumnPath(schema, hops, current, name);
+        return finishPath(schema, hops, current, name);
     }
     throw new UnsupportedPolicyError('empty field path');
 }
-function toColumnPath(schema, hops, model, field) {
-    const fieldDef = requireField(schema, model, field);
-    if (!isColumnField(fieldDef)) {
-        throw new UnsupportedPolicyError(`"${model}.${field}" is not a plain column (computed, inherited or unsupported)`);
-    }
-    // Skip the last hop if it only reads back the foreign key: `owner.id` -> `ownerId`.
+function finishPath(schema, hops, model, field) {
+    const column = columnInfo(schema, model, field);
+    // `owner.id` only reads back the foreign key: use `ownerId` and skip the hop
     const last = hops[hops.length - 1];
-    if (last && last.owned && last.remoteColumn === columnOf(fieldDef)) {
-        const fkModel = last.fromModel;
-        const fkField = Object.values(requireModel(schema, fkModel).fields).find((f) => isColumnField(f) && columnOf(f) === last.localColumn);
-        if (fkField)
-            return toColumnPath(schema, hops.slice(0, -1), fkModel, fkField.name);
+    if (last && last.owned && !last.toMany && last.toModel === model) {
+        const index = last.remote.indexOf(column.column);
+        if (index >= 0) {
+            const fkColumn = last.local[index];
+            const fkField = Object.values(requireModel(schema, last.fromModel).fields).find((f) => isColumnField(f) && columnOf(f) === fkColumn);
+            if (fkField)
+                return finishPath(schema, hops.slice(0, -1), last.fromModel, fkField.name);
+        }
     }
-    return {
-        hops,
-        model,
-        field,
-        column: columnOf(fieldDef),
-        type: fieldDef.type,
-        nullable: !!fieldDef.optional,
-    };
+    return { ...column, hops };
+}
+/** Hops for the relation chain `a.b.c`, where every member is a relation. */
+export function resolveChain(schema, model, members) {
+    const hops = [];
+    let current = model;
+    for (const name of members) {
+        const fieldDef = requireField(schema, current, name);
+        if (!fieldDef.relation)
+            throw new UnsupportedPolicyError(`"${current}.${name}" is not a relation`);
+        hops.push(...resolveRelation(schema, current, name));
+        current = fieldDef.type;
+    }
+    return { hops, model: current };
 }
 export function quoteIdent(name) {
     return `"${name.replace(/"/g, '""')}"`;

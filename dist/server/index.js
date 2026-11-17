@@ -142,8 +142,10 @@ function shapeUrl(base) {
 function columnParam(column) {
     return /^[a-z_][a-z0-9_]*$/.test(column) ? column : `"${column.replace(/"/g, '""')}"`;
 }
+/** Environment variable, where the runtime has `process.env` (Node, Bun, Deno); undefined elsewhere. */
 function env(name) {
-    return typeof process !== 'undefined' ? process.env?.[name] : undefined;
+    const runtime = globalThis;
+    return runtime.process?.env?.[name];
 }
 function json(status, body) {
     return new Response(JSON.stringify(body), {

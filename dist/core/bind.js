@@ -1,45 +1,108 @@
+import { and, not, or, test, toWhere } from './emit.js';
 import { UnsupportedPolicyError } from './errors.js';
-import { quoteIdent, quoteTable } from './schema-info.js';
-// ---------------------------------------------------------------------------
-// binding
-export function bindCond(cond, auth) {
+import { evaluateJs } from './js-eval.js';
+/**
+ * The row filter for one user: at least one allow rule is TRUE and no deny
+ * rule is TRUE. `extra` (a client filter) is AND-ed on top.
+ */
+export function buildWhere(compiler, policy, auth, extra = []) {
+    const env = { auth, compiler, named: {} };
+    const allowed = policyBound(policy, env);
+    // the policy decides first: if nothing is allowed, the client filter is irrelevant
+    if (toWhere(allowed).kind === 'none')
+        return { kind: 'none' };
+    return toWhere(and([allowed, ...extra]));
+}
+/** A policy as one condition, with ZenStack's semantics: some allow is TRUE and no deny is TRUE. */
+function policyBound(policy, env) {
+    return and([or(policy.allows.map((c) => bind(c, env))), ...policy.denies.map((c) => test(bind(c, env), 'NT'))]);
+}
+function bind(cond, env) {
     switch (cond.k) {
         case 'const':
             return cond;
         case 'and':
-            return and(cond.items.map((c) => bindCond(c, auth)));
+            return and(cond.items.map((c) => bind(c, env)));
         case 'or':
-            return or(cond.items.map((c) => bindCond(c, auth)));
+            return or(cond.items.map((c) => bind(c, env)));
         case 'not':
-            return not(bindCond(cond.item, auth));
+            return not(bind(cond.item, env));
+        case 'truth':
+            return bindTruth(cond.operand, env);
         case 'cmp':
-            return bindCmp(cond.op, cond.left, cond.right, auth);
+            return bindCmp(cond.op, cond.left, cond.right, env);
         case 'in':
-            return bindIn(cond.left, cond.items, auth);
-    }
-}
-function resolve(operand, auth) {
-    switch (operand.k) {
-        case 'column':
-            return operand;
-        case 'literal':
-            return { k: 'value', value: operand.value };
-        case 'null':
-            return { k: 'value', value: null };
-        case 'auth': {
-            if (operand.members.length === 0)
-                return { k: 'value', value: auth == null ? null : '[auth]' };
-            let current = auth;
-            for (const member of operand.members) {
-                if (current == null || typeof current !== 'object')
-                    return { k: 'value', value: null };
-                current = current[member];
-            }
-            return { k: 'value', value: toSqlValue(current, operand.members) };
+            return bindIn(cond.left, cond.items, env);
+        case 'inArray':
+            return bindInArray(cond.left, cond.array, env);
+        case 'like':
+            return bindLike(cond, env);
+        case 'arrayFn':
+            return bindArrayFn(cond, env);
+        case 'isEmpty': {
+            // ZenStack emits `array_length(col, 1) = 0`, which is NULL for an empty list and FALSE otherwise
+            const path = columnOperand(cond.field);
+            return through(path.hops, and([{ k: 'const', value: null }, not({ k: 'nonEmpty', col: path })]));
+        }
+        case 'quant': {
+            const inner = bind(cond.inner, env);
+            const exists = (body) => ({ k: 'exists', hops: cond.hops, inner: body, correlate: cond.correlate });
+            if (cond.quant === 'some')
+                return through(cond.via, exists(inner));
+            if (cond.quant === 'none')
+                return through(cond.via, not(exists(inner)));
+            // all: no element for which the predicate is FALSE
+            return through(cond.via, not(exists(test(inner, 'F'))));
+        }
+        case 'authQuant':
+            return bindAuthQuant(cond, env);
+        case 'check': {
+            const target = policyBound(env.compiler.policy(cond.model, cond.operation), { auth: env.auth, compiler: env.compiler, named: {} });
+            return through(cond.hops, target);
         }
     }
 }
-function toSqlValue(value, members) {
+/** The raw JS value of an operand that does not refer to a column. */
+function rawValue(operand, env) {
+    switch (operand.k) {
+        case 'literal':
+            return operand.value;
+        case 'null':
+            return null;
+        case 'auth':
+            return walk(env.auth, operand.members);
+        case 'item':
+            return walk(operand.name ? env.named[operand.name] : env.item, operand.members);
+        case 'column':
+        case 'outer':
+            throw new UnsupportedPolicyError(`field "${operand.k === 'column' ? operand.path.field : operand.column.field}" cannot be used as a plain value here`);
+    }
+}
+function walk(value, members) {
+    let current = value;
+    for (const member of members) {
+        if (current == null || typeof current !== 'object')
+            return undefined;
+        current = current[member];
+    }
+    return current;
+}
+function resolve(operand, env) {
+    if (operand.k === 'column')
+        return operand;
+    if (operand.k === 'outer') {
+        throw new UnsupportedPolicyError(`field "${operand.column.field}" of the outer row cannot be used here`);
+    }
+    return { k: 'value', value: toSqlValue(rawValue(operand, env), describe(operand)) };
+}
+function describe(operand) {
+    if (operand.k === 'auth')
+        return `auth().${operand.members.join('.')}`;
+    if (operand.k === 'item')
+        return [operand.name || 'item', ...operand.members].join('.');
+    return 'value';
+}
+function toSqlValue(value, what) {
     if (value === undefined || value === null)
         return null;
     if (typeof value === 'string' ||
@@ -50,42 +113,74 @@ function toSqlValue(value, members) {
         return value;
     }
     // Decimal.js and similar
-    if (typeof value === 'object' && typeof value.toFixed === 'function') {
+    if (typeof value === 'object' && !Array.isArray(value) && typeof value.toFixed === 'function') {
         return String(value);
     }
-    throw new UnsupportedPolicyError(`auth().${members.join('.')} is not a plain value and cannot be compared`);
+    throw new UnsupportedPolicyError(`${what} is not a plain value and cannot be compared`);
 }
-function bindCmp(op, left, right, auth) {
+function columnOperand(operand) {
+    if (operand.k !== 'column')
+        throw new UnsupportedPolicyError('expected a field of the model');
+    return operand.path;
+}
+/** Wraps a condition on the last table of `hops` so it applies to the first. */
+function through(hops, leaf) {
+    return hops.reduceRight((inner, hop) => ({ k: 'rel', hop, inner }), leaf);
+}
+// ---------------------------------------------------------------------------
+// comparisons
+function bindTruth(operand, env) {
+    const r = resolve(operand, env);
+    if (r.k === 'value')
+        return { k: 'const', value: r.value === true ? true : r.value === false ? false : null };
+    return through(r.path.hops, { k: 'cmp', col: r.path, op: '==', value: true });
+}
+function bindCmp(op, left, right, env) {
     // `auth() == null` / `auth() != null`
     if (left.k === 'auth' && left.members.length === 0) {
-        const isNull = auth == null;
+        const isNull = env.auth == null;
         return { k: 'const', value: op === '==' ? isNull : !isNull };
     }
-    const l = resolve(left, auth);
-    const r = resolve(right, auth);
+    const l = resolve(left, env);
+    const r = resolve(right, env);
     if (l.k === 'value' && r.k === 'value')
         return { k: 'const', value: compareValues(l.value, op, r.value) };
     if (l.k === 'column' && r.k === 'column')
-        return { k: 'cmpcols', left: l.path, op, right: r.path };
+        return bindColumns(l.path, op, r.path);
     // column vs value; normalize to `column op value`
     const [path, value, normOp] = l.k === 'column' ? [l.path, r.value, op] : [r.path, l.value, flip(op)];
     if (value === null) {
-        // ZenStack: `x == null` -> IS NULL, `x != null` -> IS NOT NULL, other operators -> NULL
+        // ZenStack: `x == null` -> IS NULL, `x != null` -> IS NOT NULL, other operators -> NULL.
+        // Through relations, IS NULL is also TRUE when the related row is missing.
+        const present = through(path.hops, { k: 'notnull', col: path });
         if (normOp === '==')
-            return { k: 'isnull', path, negate: false };
+            return test(present, 'NT');
         if (normOp === '!=')
-            return { k: 'isnull', path, negate: true };
+            return test(present, 'T');
         return { k: 'const', value: null };
     }
-    return { k: 'cmp', path, op: normOp, value };
+    return through(path.hops, { k: 'cmp', col: path, op: normOp, value });
 }
-function bindIn(left, items, auth) {
-    const l = resolve(left, auth);
-    const values = items.map((item) => resolve(item, auth)).map((v) => (v.k === 'value' ? v.value : null));
+function bindColumns(left, op, right) {
+    if (left.hops.length === 0 && right.hops.length === 0)
+        return { k: 'cmpcols', left, op, right };
+    // one plain column against a column one relation away (validated when compiling)
+    const [near, far] = left.hops.length === 0 ? [left, right] : [right, left];
+    const hop = far.hops[0];
+    if (near.hops.length !== 0 || far.hops.length !== 1 || !hop || (op !== '==' && op !== '!=')) {
+        throw new UnsupportedPolicyError('comparing two fields across relations is not supported in this form');
+    }
+    const equal = { k: 'tuple', hop, local: near, remote: far };
+    return op === '==' ? equal : not(equal);
+}
+function bindIn(left, items, env) {
+    const l = resolve(left, env);
+    const values = items.map((item) => toSqlValue(rawValue(item, env), 'list item'));
+    return inValues(l, values);
+}
+function inValues(l, values) {
     if (l.k === 'value') {
-        if (l.value === null)
-            return { k: 'const', value: false };
-        if (values.length === 0)
+        if (l.value === null || values.length === 0)
             return { k: 'const', value: false };
         if (values.some((v) => v !== null && compareValues(l.value, '==', v) === true))
             return { k: 'const', value: true };
@@ -95,8 +190,109 @@ function bindIn(left, items, auth) {
         return { k: 'const', value: false };
     if (values.some((v) => v === null))
         throw new UnsupportedPolicyError('null inside an "in" list is not supported');
-    return { k: 'in', path: l.path, values: values };
+    return through(l.path.hops, { k: 'in', col: l.path, values: values });
 }
+/** `x in listField`, `x in auth().list` */
+function bindInArray(left, array, env) {
+    if (array.k !== 'column') {
+        const list = rawValue(array, env);
+        // ZenStack compares with a NULL array when the value is missing
+        if (list === null || list === undefined)
+            return { k: 'const', value: left.k === 'column' ? null : false };
+        if (!Array.isArray(list))
+            throw new UnsupportedPolicyError(`${describe(array)} must be a list`);
+        return inValues(resolve(left, env), list.map((v) => toSqlValue(v, 'list item')));
+    }
+    const l = resolve(left, env);
+    if (l.k === 'value') {
+        if (l.value === null)
+            return { k: 'const', value: false };
+        return through(array.path.hops, { k: 'anyEq', value: l.value, col: array.path });
+    }
+    return { k: 'anyEqCols', left: l.path, array: array.path };
+}
+function bindLike(cond, env) {
+    const searchValue = toSqlValue(rawValue(cond.search, env), 'search value');
+    // ZenStack: coalesce(search, '')
+    const search = searchValue === null ? '' : String(searchValue instanceof Date ? searchValue.toISOString() : searchValue);
+    const field = resolve(cond.field, env);
+    if (field.k === 'value') {
+        if (field.value === null)
+            return { k: 'const', value: null };
+        let text = String(field.value);
+        let needle = search;
+        if (cond.insensitive) {
+            text = text.toLowerCase();
+            needle = needle.toLowerCase();
+        }
+        const hit = cond.match === 'contains' ? text.includes(needle) : cond.match === 'startsWith' ? text.startsWith(needle) : text.endsWith(needle);
+        return { k: 'const', value: hit };
+    }
+    const escaped = search.replace(/[\\%_]/g, (c) => `\\${c}`);
+    const pattern = cond.match === 'contains' ? `%${escaped}%` : cond.match === 'startsWith' ? `${escaped}%` : `%${escaped}`;
+    return through(field.path.hops, { k: 'like', col: field.path, pattern, insensitive: cond.insensitive });
+}
+function bindArrayFn(cond, env) {
+    const path = columnOperand(cond.field);
+    let values;
+    if (Array.isArray(cond.arg)) {
+        values = cond.arg.map((a) => toSqlValue(rawValue(a, env), 'list item'));
+    }
+    else {
+        const raw = rawValue(cond.arg, env);
+        if (cond.fn === 'has') {
+            values = [toSqlValue(raw, 'value')];
+        }
+        else {
+            // a missing list makes the comparison NULL
+            if (raw === null || raw === undefined)
+                return { k: 'const', value: null };
+            if (!Array.isArray(raw))
+                throw new UnsupportedPolicyError(`${describe(cond.arg)} must be a list`);
+            values = raw.map((v) => toSqlValue(v, 'list item'));
+        }
+    }
+    // a list never contains NULL elements, so a NULL can never match
+    if (cond.fn === 'has' && values[0] === null)
+        return through(path.hops, and([{ k: 'const', value: false }]));
+    if (values.some((v) => v === null))
+        throw new UnsupportedPolicyError('null inside a list is not supported');
+    if (values.length === 0) {
+        // every list contains the empty list; no list overlaps with it
+        return cond.fn === 'hasEvery' ? through(path.hops, { k: 'notnull', col: path }) : { k: 'const', value: false };
+    }
+    const op = cond.fn === 'hasSome' ? '&&' : '@>';
+    return through(path.hops, { k: 'array', col: path, op, values: values });
+}
+// ---------------------------------------------------------------------------
+// collections on auth()
+function bindAuthQuant(cond, env) {
+    const receiver = rawValue(cond.receiver, env);
+    // ZenStack: a missing collection makes the predicate NULL
+    if (!receiver)
+        return { k: 'const', value: null };
+    if (!cond.usesThis) {
+        // no reference to the row: ZenStack evaluates the whole predicate in JavaScript
+        const value = evaluateJs(cond.expr, {
+            auth: env.auth,
+            thisValue: env.item,
+            bindings: env.named,
+            model: cond.model,
+            operation: cond.operation,
+        });
+        return { k: 'const', value: value === true ? true : value === false ? false : null };
+    }
+    if (!Array.isArray(receiver))
+        throw new UnsupportedPolicyError(`${describe(cond.receiver)} must be a list`);
+    const perItem = receiver.map((item) => bind(cond.inner, { ...env, item, named: cond.binding ? { ...env.named, [cond.binding]: item } : env.named }));
+    if (cond.quant === 'some')
+        return or(perItem);
+    if (cond.quant === 'all')
+        return and(perItem);
+    return not(or(perItem));
+}
+// ---------------------------------------------------------------------------
+// values
 /** SQL comparison of two known values, including NULL semantics. */
 function compareValues(a, op, b) {
     if (a === null || b === null) {
@@ -139,283 +335,5 @@ function flip(op) {
         default:
             return op;
     }
-}
-// ---------------------------------------------------------------------------
-// Kleene folding
-export function and(items) {
-    const out = [];
-    let sawNull = false;
-    for (const item of items.flatMap((i) => (i.k === 'and' ? i.items : [i]))) {
-        if (item.k === 'const') {
-            if (item.value === false)
-                return { k: 'const', value: false };
-            if (item.value === null)
-                sawNull = true;
-            continue;
-        }
-        out.push(item);
-    }
-    if (sawNull)
-        out.push({ k: 'const', value: null });
-    if (out.length === 0)
-        return { k: 'const', value: true };
-    if (out.length === 1)
-        return out[0];
-    return { k: 'and', items: out };
-}
-export function or(items) {
-    const out = [];
-    let sawNull = false;
-    for (const item of items.flatMap((i) => (i.k === 'or' ? i.items : [i]))) {
-        if (item.k === 'const') {
-            if (item.value === true)
-                return { k: 'const', value: true };
-            if (item.value === null)
-                sawNull = true;
-            continue;
-        }
-        out.push(item);
-    }
-    if (sawNull)
-        out.push({ k: 'const', value: null });
-    if (out.length === 0)
-        return { k: 'const', value: false };
-    if (out.length === 1)
-        return out[0];
-    return { k: 'or', items: out };
-}
-export function not(item) {
-    if (item.k === 'const')
-        return { k: 'const', value: item.value === null ? null : !item.value };
-    if (item.k === 'not')
-        return item.item;
-    return { k: 'not', item };
-}
-class Emitter {
-    params = [];
-    param(value) {
-        if (typeof value === 'boolean')
-            return value ? 'true' : 'false';
-        if (typeof value === 'number' && Number.isFinite(value))
-            return String(value);
-        if (typeof value === 'bigint')
-            return value.toString();
-        this.params.push(value instanceof Date ? value.toISOString() : String(value));
-        return `$${this.params.length}`;
-    }
-    emit(b, mode) {
-        switch (b.k) {
-            case 'const':
-                return constIn(b.value, mode);
-            case 'not':
-                return this.emit(b.item, swap(mode));
-            case 'and':
-                // T/NF of AND: all children must be T/NF; F/NT of AND: any child F/NT
-                return mode === 'T' || mode === 'NF'
-                    ? sqlAnd(b.items.map((i) => this.emit(i, mode)))
-                    : sqlOr(b.items.map((i) => this.emit(i, mode)));
-            case 'or':
-                return mode === 'T' || mode === 'NF'
-                    ? sqlOr(b.items.map((i) => this.emit(i, mode)))
-                    : sqlAnd(b.items.map((i) => this.emit(i, mode)));
-            case 'cmp':
-                return this.leaf(b.path, mode, 'NULL', (col, m) => {
-                    const op = m === 'T' ? b.op : negate(b.op);
-                    return `${col} ${sqlOp(op)} ${this.param(b.value)}`;
-                });
-            case 'isnull':
-                // two-valued: IS NULL is TRUE when the related row is missing
-                return this.leaf(b.path, mode, b.negate ? 'FALSE' : 'TRUE', (col, m) => {
-                    const isNull = (m === 'T') !== b.negate;
-                    return `${col} ${isNull ? 'IS NULL' : 'IS NOT NULL'}`;
-                }, true);
-            case 'in':
-                return this.leaf(b.path, mode, 'NULL', (col, m) => {
-                    if (m === 'T')
-                        return `${col} IN (${b.values.map((v) => this.param(v)).join(', ')})`;
-                    return sqlAnd(b.values.map((v) => `${col} <> ${this.param(v)}`));
-                });
-            case 'cmpcols': {
-                const l = quoteIdent(b.left.column);
-                const r = quoteIdent(b.right.column);
-                const t = `${l} ${sqlOp(b.op)} ${r}`;
-                const f = `${l} ${sqlOp(negate(b.op))} ${r}`;
-                const nulls = [b.left, b.right].filter((p) => p.nullable).map((p) => `${quoteIdent(p.column)} IS NULL`);
-                switch (mode) {
-                    case 'T':
-                        return t;
-                    case 'F':
-                        return f;
-                    case 'NT':
-                        return sqlOr([...nulls, f]);
-                    case 'NF':
-                        return sqlOr([...nulls, t]);
-                }
-            }
-        }
-    }
-    /**
-     * Emits a column condition, walking relation hops as `IN (SELECT ...)`.
-     *
-     * `whenMissing` is the condition's value when a related row (or the column
-     * value itself) is absent. `core(col, 'T' | 'F')` renders the two-valued
-     * comparison on the final column; NULL columns make it NULL, which only ever
-     * appears positively and therefore filters the row out.
-     */
-    leaf(path, mode, whenMissing, core, twoValued = false) {
-        const includesMissing = modeIncludes(mode, whenMissing);
-        // innermost: the comparison on the final column
-        const col = quoteIdent(path.column);
-        let sql;
-        if (twoValued) {
-            // IS NULL / IS NOT NULL never yield NULL themselves
-            const positive = mode === 'T' || mode === 'NF';
-            const valueNullable = path.nullable;
-            if (!valueNullable) {
-                // column can't be NULL: IS NULL is always FALSE
-                const isNullValue = whenMissing === 'TRUE' ? false : true; // value of the condition when the column has a value
-                sql = constIn(isNullValue, mode);
-            }
-            else {
-                sql = core(col, positive ? 'T' : 'F');
-            }
-        }
-        else {
-            const positive = mode === 'T' || mode === 'F';
-            const base = core(col, mode === 'T' || mode === 'NF' ? 'T' : 'F');
-            if (positive || !path.nullable)
-                sql = base;
-            else
-                sql = sqlOr([`${col} IS NULL`, base]);
-        }
-        for (let i = path.hops.length - 1; i >= 0; i--) {
-            const hop = path.hops[i];
-            const local = quoteIdent(hop.localColumn);
-            if (sql === false) {
-                sql = includesMissing && hop.canBeMissing ? this.missing(hop, local) : false;
-                continue;
-            }
-            if (sql === true && hop.owned) {
-                // with referential integrity, a non-null foreign key means the row exists
-                sql = !hop.canBeMissing || includesMissing ? true : `${local} IS NOT NULL`;
-                continue;
-            }
-            const sub = `${local} IN (SELECT ${quoteIdent(hop.remoteColumn)} FROM ${quoteTable(hop.table)}${sql === true ? '' : ` WHERE ${sql}`})`;
-            if (includesMissing && hop.canBeMissing) {
-                const missing = this.missing(hop, local);
-                sql = sqlOr([missing, sub]);
-            }
-            else {
-                sql = sub;
-            }
-        }
-        return sql;
-    }
-    missing(hop, local) {
-        if (!hop.owned) {
-            throw new UnsupportedPolicyError(`relation "${hop.fromModel}.${hop.field}" is held by the other side; rows without a related "${hop.toModel}" cannot be matched yet`);
-        }
-        return `${local} IS NULL`;
-    }
-}
-function modeIncludes(mode, value) {
-    switch (mode) {
-        case 'T':
-            return value === 'TRUE';
-        case 'F':
-            return value === 'FALSE';
-        case 'NT':
-            return value !== 'TRUE';
-        case 'NF':
-            return value !== 'FALSE';
-    }
-}
-function constIn(value, mode) {
-    switch (mode) {
-        case 'T':
-            return value === true;
-        case 'F':
-            return value === false;
-        case 'NT':
-            return value !== true;
-        case 'NF':
-            return value !== false;
-    }
-}
-function swap(mode) {
-    return { T: 'F', F: 'T', NT: 'NF', NF: 'NT' }[mode];
-}
-function negate(op) {
-    return { '==': '!=', '!=': '==', '<': '>=', '<=': '>', '>': '<=', '>=': '<' }[op];
-}
-function sqlOp(op) {
-    return op === '==' ? '=' : op === '!=' ? '<>' : op;
-}
-function sqlAnd(parts) {
-    if (parts.some((p) => p === false))
-        return false;
-    const rest = parts.filter((p) => p !== true);
-    if (rest.length === 0)
-        return true;
-    if (rest.length === 1)
-        return rest[0];
-    return rest.map(paren).join(' AND ');
-}
-function sqlOr(parts) {
-    if (parts.some((p) => p === true))
-        return true;
-    const rest = parts.filter((p) => p !== false);
-    if (rest.length === 0)
-        return false;
-    if (rest.length === 1)
-        return rest[0];
-    return `(${rest.map(paren).join(' OR ')})`;
-}
-function paren(sql) {
-    return /\s(AND|OR)\s/.test(sql) && !(sql.startsWith('(') && balancedOuter(sql)) ? `(${sql})` : sql;
-}
-/** true if the outer parentheses enclose the whole string */
-function balancedOuter(sql) {
-    let depth = 0;
-    let inString = false;
-    for (let i = 0; i < sql.length; i++) {
-        const c = sql[i];
-        if (c === '"')
-            inString = !inString;
-        if (inString)
-            continue;
-        if (c === '(')
-            depth++;
-        if (c === ')')
-            depth--;
-        if (depth === 0 && i < sql.length - 1)
-            return false;
-    }
-    return true;
-}
-/**
- * Builds the row filter for one user: at least one allow rule is TRUE and no
- * deny rule is TRUE. `extra` (a client filter) is AND-ed on top.
- */
-export function buildWhere(policy, auth, extra = []) {
-    const emitter = new Emitter();
-    const allow = or(policy.allows.map((c) => bindCond(c, auth)));
-    const parts = [emitter.emit(allow, 'T')];
-    for (const deny of policy.denies)
-        parts.push(emitter.emit(bindCond(deny, auth), 'NT'));
-    // Policy decides first: if nothing is allowed, the client filter is irrelevant.
-    const policySql = sqlAnd(parts);
-    if (policySql === false)
-        return { kind: 'none' };
-    const extraSql = extra.map((b) => emitter.emit(b, 'T'));
-    const sql = sqlAnd([policySql, ...extraSql]);
-    if (sql === false)
-        return { kind: 'none' };
-    if (sql === true)
-        return { kind: 'all' };
-    return { kind: 'where', where: stripOuter(sql), params: emitter.params };
-}
-function stripOuter(sql) {
-    return sql.startsWith('(') && balancedOuter(sql) ? sql.slice(1, -1) : sql;
 }
 //# sourceMappingURL=bind.js.map

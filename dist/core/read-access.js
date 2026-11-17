@@ -1,16 +1,18 @@
-import { and, buildWhere } from './bind.js';
-import { compileModelPolicy } from './compile.js';
+import { buildWhere } from './bind.js';
+import { PolicyCompiler } from './compile.js';
+import { and, not } from './emit.js';
 import { AccessError, UnsupportedPolicyError } from './errors.js';
-import { columnOf, electricTableName, hasFieldReadPolicy, isColumnField, modelBlocker, resolvePath, tableOf, } from './schema-info.js';
+import { columnInfo, columnOf, electricTableName, hasFieldReadPolicy, isColumnField, modelBlocker, tableOf } from './schema-info.js';
 /**
  * Compiles the read policies of every model once. Models whose policies use
  * constructs the compiler does not know are reported and refused, never
  * served with a guessed filter.
  */
 export function createReadAccess(schema) {
+    const compiler = new PolicyCompiler(schema);
     const models = new Map();
     for (const name of Object.keys(schema.models))
-        models.set(name, analyze(schema, name));
+        models.set(name, analyze(compiler, name));
     const report = [...models.values()].map((m) => m.blocked ? { model: m.name, readable: false, reason: m.blocked } : { model: m.name, readable: true });
     return {
         report,
@@ -25,7 +27,7 @@ export function createReadAccess(schema) {
             const filter = request.where ? parseWhere(schema, info, request.where) : [];
             let result;
             try {
-                result = buildWhere(info.policy, auth, filter);
+                result = buildWhere(compiler, info.policy, auth, filter);
             }
             catch (err) {
                 if (err instanceof UnsupportedPolicyError) {
@@ -44,7 +46,8 @@ export function createReadAccess(schema) {
         },
     };
 }
-function analyze(schema, name) {
+function analyze(compiler, name) {
+    const schema = compiler.schema;
     const def = schema.models[name];
     const columns = {};
     const readable = new Set();
@@ -78,7 +81,7 @@ function analyze(schema, name) {
         return { ...info, blocked: `id field "${hiddenId}" is hidden (@omit or field policy), but Electric needs the primary key` };
     }
     try {
-        return { ...info, policy: compileModelPolicy(schema, name) };
+        return { ...info, policy: compiler.policy(name, 'read') };
     }
     catch (err) {
         if (err instanceof UnsupportedPolicyError)
@@ -111,26 +114,30 @@ function parseWhere(schema, info, where) {
             throw new AccessError('BAD_REQUEST', `Cannot filter on "${info.name}.${field}": ${reasons(info, [field])}`);
         }
         const fieldDef = info.fields[field];
-        const path = resolvePath(schema, info.name, [field]);
+        if (fieldDef.array || fieldDef.type === 'Json' || fieldDef.type === 'Bytes' || schema.typeDefs?.[fieldDef.type]) {
+            throw new AccessError('BAD_REQUEST', `Filtering on "${info.name}.${field}" (${fieldDef.type}${fieldDef.array ? '[]' : ''}) is not supported`);
+        }
+        const col = columnInfo(schema, info.name, field);
+        const isNull = not({ k: 'notnull', col });
         if (raw === null) {
-            out.push({ k: 'isnull', path, negate: false });
+            out.push(isNull);
         }
         else if (typeof raw === 'object' && !Array.isArray(raw)) {
             const keys = Object.keys(raw);
             if (keys.length === 1 && keys[0] === 'in' && Array.isArray(raw.in)) {
                 const values = raw.in.map((v) => checkValue(info.name, fieldDef, v));
-                out.push(values.length === 0 ? { k: 'const', value: false } : { k: 'in', path, values });
+                out.push(values.length === 0 ? { k: 'const', value: false } : { k: 'in', col, values });
             }
             else if (keys.length === 1 && keys[0] === 'equals') {
                 const v = raw.equals;
-                out.push(v === null ? { k: 'isnull', path, negate: false } : { k: 'cmp', path, op: '==', value: checkValue(info.name, fieldDef, v) });
+                out.push(v === null ? isNull : { k: 'cmp', col, op: '==', value: checkValue(info.name, fieldDef, v) });
             }
             else {
                 throw new AccessError('BAD_REQUEST', `Unsupported filter on "${info.name}.${field}": only a value, null, { equals } or { in: [...] }`);
             }
         }
         else {
-            out.push({ k: 'cmp', path, op: '==', value: checkValue(info.name, fieldDef, raw) });
+            out.push({ k: 'cmp', col, op: '==', value: checkValue(info.name, fieldDef, raw) });
         }
     }
     return [and(out)];
