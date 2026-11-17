@@ -16,6 +16,7 @@ model User {
   phone    String?   @allow('read', auth().id == id)
   projects Project[]
   docs     Doc[]
+  assets   Asset[]
   // only used as shape of auth(): collections for predicates on auth()
   labels      String[]
   memberships Member[]
@@ -64,6 +65,10 @@ model Doc {
   owner    User?    @relation(fields: [ownerId], references: [id])
   archived Boolean?
   status   String   @default('draft')
+  // field-level policies: one that only depends on the user, one that depends on the row
+  internal String?  @allow('read', auth().role == 'admin')
+  draft    String?  @allow('read', auth().id == ownerId) @deny('read', status == 'shared')
+  keywords String[] @allow('read', auth().id == ownerId)
 
   @@allow('read', auth() == owner)
   @@allow('read', status in ['public', 'shared'] && !(owner.name == 'x'))
@@ -265,6 +270,88 @@ model Shop {
 
   @@allow('read', region.managerId == auth().id)
   @@allow('read', region == null && name == 'free')
+}
+
+// ---------------------------------------------------------------------------
+// polymorphic models: Asset -> Video, Asset -> Image -> Photo / Drawing
+
+model Asset {
+  id      String   @id
+  ownerId String
+  owner   User     @relation(fields: [ownerId], references: [id])
+  public  Boolean  @default(false)
+  kind    String
+  // field-level policy on a base model
+  note    String?  @allow('read', auth().id == ownerId)
+  reviews Review[]
+
+  @@delegate(kind)
+  @@allow('read', public)
+  @@allow('all', auth().id == ownerId)
+  @@deny('read', ownerId == 'u6')
+}
+
+model Video extends Asset {
+  duration Int
+  url      String
+  frames   Frame[]
+
+  // a sub model can be readable where its base is not: the inherited fields are null then
+  @@allow('read', duration < 10)
+  @@deny('read', url == 'bad')
+}
+
+model Image extends Asset {
+  width     Int
+  imageKind String
+  galleryId String?
+  gallery   Gallery? @relation(fields: [galleryId], references: [id])
+  // field-level policies on a sub model: on an inherited field, and on the user only
+  secret    String?  @allow('read', auth().id == ownerId)
+  format    String   @default('png') @deny('read', auth().role != 'admin')
+
+  @@delegate(imageKind)
+  @@deny('read', width > 100)
+}
+
+model Photo extends Image {
+  camera String
+
+  @@allow('read', camera == 'open')
+}
+
+model Drawing extends Image {
+  tool String
+}
+
+// a relation to a polymorphic base model
+model Review {
+  id      String @id
+  assetId String
+  asset   Asset  @relation(fields: [assetId], references: [id])
+  stars   Int
+
+  @@allow('read', asset.public && stars > 1)
+  @@allow('read', check(asset))
+}
+
+// a relation to a sub model, using a field the sub model inherits
+model Frame {
+  id      String @id
+  videoId String
+  video   Video  @relation(fields: [videoId], references: [id])
+
+  @@allow('read', video.public && video.duration < 100)
+  @@allow('read', video.ownerId == auth().id)
+}
+
+// a collection of sub models, with an inherited field in the predicate
+model Gallery {
+  id     String  @id
+  images Image[]
+
+  @@allow('read', images?[public])
+  @@allow('read', images^[width > 5] && auth().role == 'admin')
 }
 
 // ---------------------------------------------------------------------------

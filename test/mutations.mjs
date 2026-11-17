@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 
 /** [file, original, replacement, what breaks] */
 const mutations = [
-  ['src/core/bind.ts', "policy.denies.map((c) => test(bind(c, env), 'NT'))", "policy.denies.map((c) => test(bind(c, env), 'F'))", '@@deny treated as "is FALSE" instead of "is not TRUE"'],
+  ['src/core/bind.ts', "return policy.denies.map((c) => test(bind(c, env), 'NT'))", "return policy.denies.map((c) => test(bind(c, env), 'F'))", '@@deny treated as "is FALSE" instead of "is not TRUE"'],
   ['src/core/emit.ts', 'return sqlOr([...nulls, whenFalse])', 'return whenFalse', 'NULL columns ignored in "not TRUE"'],
   ['src/core/emit.ts', 'return sqlOr([this.missing(hop), onRelated])', 'return onRelated', 'missing related row ignored'],
   ['src/core/emit.ts', "return sqlOr([...nullable.map((c) => `${quoteIdent(c)} IS NULL`), `NOT (${sql})`])", 'return `NOT (${sql})`', 'NULL key ignored in "no such child"'],
@@ -32,6 +32,11 @@ const mutations = [
   ['src/core/schema-info.ts', "if (model !== toModel) order = sorted[0] === model ? ['A', 'B'] : ['B', 'A']", "if (model !== toModel) order = sorted[0] === model ? ['B', 'A'] : ['A', 'B']", 'many-to-many join columns swapped'],
   ['src/core/bind.ts', "const target = policyBound(env.compiler.policy(cond.model, cond.operation)", "const target = policyBound(env.compiler.policy(cond.model, 'read')", 'check(rel, op) ignores the operation'],
   ['src/core/emit.ts', "return this.noneReachable(hop.local, hop.remote, hop, [], hop.localNullable, hop.remoteNullable ? hop.remote : [])", 'return false', 'rows without a related row (key on the other side) dropped'],
+  ['src/core/read-access.ts', "if (part.kind === 'field') conditions.push(fieldCondition(compiler, part.model, part.fields[0]!, auth))", '', 'field-level policy ignored: a protected field is readable wherever the row is'],
+  ['src/core/bind.ts', "const allowed: Bound = policy.allows.length === 0 ? { k: 'const', value: true }", "const allowed: Bound = policy.allows.length === 0 ? { k: 'const', value: false }", 'a field with only @deny rules is never readable'],
+  ['src/core/parts.ts', "const whenMissing = kind === 'sub' ? 'absent' : 'null'", "const whenMissing = 'null'", 'fields of a sub model are null instead of left out'],
+  ['src/core/parts.ts', "out[field] = part.lists.includes(field) ? [] : null", 'out[field] = null', 'a hidden list field is null instead of []'],
+  ['src/core/read-access.ts', "const conditions: Bound[] = [modelCondition(compiler, part.model, auth)]", "const conditions: Bound[] = part.kind === 'base' ? [] : [modelCondition(compiler, part.model, auth)]", 'inherited fields readable without the base model policy'],
   ['src/core/emit.ts', "return col.enumValues ? `${quoteIdent(col.column)}::text` : quoteIdent(col.column)", 'return quoteIdent(col.column)', 'enum columns compared without text cast (Electric rejects that; Postgres accepts it)'],
 ]
 
@@ -59,6 +64,11 @@ let survived = 0
 for (const [file, original, replacement, what] of mutations) {
   if (!electric && ELECTRIC_ONLY.has(what)) continue
   const source = readFileSync(file, 'utf8')
+  if (source.split(original).length > 2) {
+    console.log(`AMBIGUOUS ${what}\n          (text occurs more than once in ${file}; make it specific)`)
+    survived++
+    continue
+  }
   if (!source.includes(original)) {
     console.log(`STALE     ${what}\n          (text not found in ${file}; update test/mutations.mjs)`)
     survived++

@@ -41,8 +41,6 @@ describe('what cannot be translated is refused with a reason', () => {
     ['BoxNested', 'outer row'],
     ['Leaf', 'across relations'],
     ['Phrase', 'must be a literal or come from auth()'],
-    ['Asset', 'polymorphic'],
-    ['Video', 'polymorphic'],
   ])('%s: %s', (model, text) => {
     expect(reason(model)).toContain(text)
   })
@@ -67,10 +65,52 @@ describe('tables and columns', () => {
     expect(code(() => access.resolve('User', u1, { select: ['secret'] }))).toBe('BAD_REQUEST')
   })
 
-  test('fields with field-level read policies need an explicit select without them', () => {
-    expect(code(() => access.resolve('User', u1))).toBe('BAD_REQUEST')
-    expect(code(() => access.resolve('User', u1, { select: ['phone'] }))).toBe('BAD_REQUEST')
+  test('a field with a field-level read policy is its own part, filtered by that policy', () => {
+    expect(access.parts('User').map((p) => p.name)).toEqual(['User', 'User.phone'])
+    // the root part does not carry the protected field
+    expect(access.resolve('User', u1).columns).toEqual(['id', 'teamId', 'name', 'email', 'role', 'labels'])
+    const phone = access.resolve('User', u1, { part: 'User.phone' })
+    expect(phone.columns).toEqual(['id', 'phone'])
+    // model policy AND field policy
+    expect(phone.where).toBe('("teamId" = $1 OR "id" = $2) AND "id" = $3')
+    expect(phone.params).toEqual(['t1', 'u1', 'u1'])
     expect(access.resolve('User', u1, { select: ['name'] }).columns).toEqual(['id', 'name'])
+  })
+
+  test('a field policy that only depends on the user folds to all rows or to none', () => {
+    // Doc.internal: @allow('read', auth().role == 'admin')
+    const policy = access.resolve('Doc', { id: 'a', role: 'admin' }).where
+    expect(access.resolve('Doc', { id: 'a', role: 'admin' }, { part: 'Doc.internal' }).where).toBe(policy)
+    expect(access.resolve('Doc', u1, { part: 'Doc.internal' }).where).toBe('false')
+  })
+
+  test('polymorphic models: one part per table, each with the policy of its own model', () => {
+    expect(access.parts('Video').map((p) => p.name)).toEqual(['Video', 'Asset', 'Asset.note'])
+
+    // the sub model's own table: inherited fields are looked up in the base table
+    const video = access.resolve('Video', u1)
+    expect(video.table).toBe('"Video"')
+    expect(video.columns).toEqual(['id', 'duration', 'url'])
+    expect(video.where).toContain('"id" IN (SELECT "id" FROM "Asset" WHERE "public" = true)')
+    expect(video.where).toContain('"duration" < 10')
+
+    // the base table: the base model's policy, and only rows of this sub model
+    const base = access.resolve('Video', u1, { part: 'Asset' })
+    expect(base.table).toBe('"Asset"')
+    expect(base.columns).toEqual(['id', 'ownerId', 'public', 'kind'])
+    expect(base.where).toBe('("public" = true OR "ownerId" = $1) AND "ownerId" <> $2 AND "kind" = $3')
+    expect(base.params).toEqual(['u1', 'u6', 'Video'])
+
+    // two levels up: Photo -> Image -> Asset
+    expect(access.resolve('Photo', u1, { part: 'Asset' }).params).toContain('Image')
+    expect(access.resolve('Photo', u1, { part: 'Image' }).where).toContain('"imageKind" = $')
+  })
+
+  test('parts are checked', () => {
+    expect(code(() => access.resolve('Task', u1, { part: 'Nope' }))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('Doc', u1, { part: 'Doc.draft', where: { status: 'x' } }))).toBe('BAD_REQUEST')
+    // a part that the select does not ask for does not exist for that request
+    expect(code(() => access.resolve('Doc', u1, { part: 'Doc.draft', select: ['status'] }))).toBe('BAD_REQUEST')
   })
 
   test('id fields are always included', () => {

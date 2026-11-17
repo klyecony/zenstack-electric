@@ -9,7 +9,9 @@ import { join } from 'node:path'
 import { ZenStackClient } from '@zenstackhq/orm'
 import { PostgresDialect } from '@zenstackhq/orm/dialects/postgres'
 import type { ModelDef } from '@zenstackhq/schema'
+import { Shape, ShapeStream } from '@electric-sql/client'
 import pg from 'pg'
+import { createElectricClient, mergeShapeRows } from '../../src/client/index.js'
 import { electricHandler } from '../../src/server/index.js'
 import { schema } from '../fixtures/generated/schema.js'
 import { JOIN_TABLES_SQL, seed, type Auth, type Db } from '../fixtures/seed.js'
@@ -132,6 +134,50 @@ async function resetDatabase(pool: pg.Pool, db: Db): Promise<void> {
     return `"${value && value.kind === 'literal' ? value.value : model}"`
   })
   await pool.query(`TRUNCATE ${tables.join(', ')}, "_PostToTag" CASCADE`)
+}
+
+/**
+ * Reads a model the way an app does: every part through the real Electric
+ * client (which parses values and renames columns), then merged.
+ * Returns `[]` when the user may not read the model at all.
+ */
+export async function readModel(
+  h: Harness,
+  auth: Auth,
+  model: string,
+  args: { select?: Record<string, true>; where?: Record<string, unknown> } = {},
+): Promise<Record<string, unknown>[]> {
+  const electric = createElectricClient(schema, { url: APP_URL, fetchClient: h.fetchAs(auth) })
+  const parts = electric.shapeOptions(model as never, args as never)
+
+  // the Electric client retries on errors; ask once by hand to see a refusal
+  const probe = await h.read(auth, parts[0].options.params as Record<string, string>)
+  if (probe.code === 'DENIED') return []
+  if (probe.status !== 200) throw new Error(`reading ${model} failed: ${probe.status} ${probe.code ?? ''}`)
+
+  const rowsByPart = await Promise.all(
+    parts.map(async (part) => {
+      const abort = new AbortController()
+      const shape = new Shape(
+        new ShapeStream({
+          ...part.options,
+          signal: abort.signal,
+          onError: (error) => {
+            throw new Error(`part ${part.name} of ${model} failed: ${String(error)}`)
+          },
+        }),
+      )
+      try {
+        return (await Promise.race([
+          shape.rows,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`part ${part.name} of ${model} timed out`)), 15_000)),
+        ])) as Record<string, unknown>[]
+      } finally {
+        abort.abort()
+      }
+    }),
+  )
+  return mergeShapeRows(parts, rowsByPart) as Record<string, unknown>[]
 }
 
 async function assertElectricIsUp(): Promise<void> {

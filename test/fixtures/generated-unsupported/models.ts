@@ -22,5 +22,3 @@ export type Leaf = $ModelResult<$Schema, "Leaf">;
 export type Branch = $ModelResult<$Schema, "Branch">;
 export type Tree = $ModelResult<$Schema, "Tree">;
 export type Phrase = $ModelResult<$Schema, "Phrase">;
-export type Asset = $ModelResult<$Schema, "Asset">;
-export type Video = $ModelResult<$Schema, "Video">;

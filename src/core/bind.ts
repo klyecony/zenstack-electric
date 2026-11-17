@@ -1,5 +1,5 @@
 import type { PolicyCompiler } from './compile.js'
-import { and, not, or, test, toWhere, type Bound, type ElectricWhere, type SqlValue, type Tri } from './emit.js'
+import { and, not, or, test, type Bound, type SqlValue, type Tri } from './emit.js'
 import { UnsupportedPolicyError } from './errors.js'
 import type { CmpOp, CompiledPolicy, Cond, Operand } from './ir.js'
 import { evaluateJs } from './js-eval.js'
@@ -20,20 +20,37 @@ type Env = {
 }
 
 /**
- * The row filter for one user: at least one allow rule is TRUE and no deny
- * rule is TRUE. `extra` (a client filter) is AND-ed on top.
+ * A model's policy for one user, as a condition on that model's table:
+ * at least one allow rule is TRUE and no deny rule is TRUE.
  */
-export function buildWhere(compiler: PolicyCompiler, policy: CompiledPolicy, auth: unknown, extra: Bound[] = []): ElectricWhere {
+export function modelCondition(compiler: PolicyCompiler, model: string, auth: unknown): Bound {
+  return policyBound(compiler.policy(model, 'read'), { auth, compiler, named: {} })
+}
+
+/**
+ * A field's read policy for one user, as a condition on the model's table.
+ * Unlike a model, a field without any `@allow` is readable.
+ */
+export function fieldCondition(compiler: PolicyCompiler, model: string, field: string, auth: unknown): Bound {
+  const policy = compiler.fieldPolicy(model, field)
   const env: Env = { auth, compiler, named: {} }
-  const allowed = policyBound(policy, env)
-  // the policy decides first: if nothing is allowed, the client filter is irrelevant
-  if (toWhere(allowed).kind === 'none') return { kind: 'none' }
-  return toWhere(and([allowed, ...extra]))
+  const allowed: Bound = policy.allows.length === 0 ? { k: 'const', value: true } : or(policy.allows.map((c) => bind(c, env)))
+  return and([allowed, ...noDenyMatches(policy, env)])
+}
+
+/** A condition on the column at the end of `path`, as a condition on the table the path starts at. */
+export function onColumn(path: ColumnPath, leaf: Bound): Bound {
+  return through(path.hops, leaf)
 }
 
 /** A policy as one condition, with ZenStack's semantics: some allow is TRUE and no deny is TRUE. */
 function policyBound(policy: CompiledPolicy, env: Env): Bound {
-  return and([or(policy.allows.map((c) => bind(c, env))), ...policy.denies.map((c) => test(bind(c, env), 'NT'))])
+  return and([or(policy.allows.map((c) => bind(c, env))), ...noDenyMatches(policy, env)])
+}
+
+/** A deny rule only blocks when it is TRUE; FALSE and NULL both let the row through. */
+function noDenyMatches(policy: CompiledPolicy, env: Env): Bound[] {
+  return policy.denies.map((c) => test(bind(c, env), 'NT'))
 }
 
 function bind(cond: Cond, env: Env): Bound {

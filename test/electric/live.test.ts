@@ -10,7 +10,7 @@ import { Shape, ShapeStream } from '@electric-sql/client'
 import { createCollection } from '@tanstack/db'
 import { electricCollectionOptions } from '@tanstack/electric-db-collection'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { createElectricClient } from '../../src/client/index.js'
+import { createElectricClient, mergeShapeRows } from '../../src/client/index.js'
 import { schema } from '../fixtures/generated/schema.js'
 import { APP_URL, createHarness, eventually, type Harness } from './harness.js'
 
@@ -47,18 +47,34 @@ function clientFor(userId: string) {
 }
 
 /** A TanStack DB collection on a shape, as an app would create it. */
-async function open(userId: string, model: 'Task' | 'Comment' | 'Folder' | 'Post' | 'Member' | 'Org') {
-  const collection = createCollection(
-    electricCollectionOptions({
-      id: `${model}-${userId}-${counter++}`,
-      getKey: (row: { id: string }) => row.id,
-      shapeOptions: { ...clientFor(userId).shapeOptions(model), signal: abort.signal },
-    }),
+type Model = 'Task' | 'Comment' | 'Folder' | 'Post' | 'Member' | 'Org' | 'Asset' | 'Video'
+
+/**
+ * A model as an app reads it with TanStack DB: one collection per part,
+ * merged on the id.
+ */
+async function open(userId: string, model: Model) {
+  const parts = clientFor(userId).shapeOptions(model)
+  const collections = parts.map((part) =>
+    createCollection(
+      electricCollectionOptions({
+        id: `${part.name}-${userId}-${counter++}`,
+        getKey: (row: Record<string, unknown>) => String(row.id),
+        shapeOptions: { ...part.options, signal: abort.signal },
+      }),
+    ),
   )
-  await collection.preload()
+  await Promise.all(collections.map((c) => c.preload()))
+  const rows = () =>
+    mergeShapeRows(
+      parts,
+      // TanStack DB adds its own `$...` properties to rows
+      collections.map((c) => c.toArray.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('$'))))),
+    ) as Record<string, unknown>[]
   return {
-    rows: () => collection.toArray as unknown as Record<string, unknown>[],
-    ids: () => collection.toArray.map((r) => r.id).sort(),
+    rows,
+    row: (id: string) => rows().find((r) => r.id === id),
+    ids: () => rows().map((r) => String(r.id)).sort(),
   }
 }
 
@@ -66,7 +82,7 @@ describe('live shapes with TanStack DB', () => {
   test('rows arrive with field names and parsed dates', async () => {
     const anna = await open('anna', 'Task')
     const row = anna.rows().find((r) => r.id === 'live-t1')!
-    expect(Object.keys(row).filter((k) => !k.startsWith('$')).sort()).toEqual(['createdAt', 'id', 'projectId', 'title'])
+    expect(Object.keys(row).sort()).toEqual(['createdAt', 'id', 'projectId', 'title'])
     expect(row.createdAt).toBeInstanceOf(Date)
     expect(Math.abs((row.createdAt as Date).getTime() - Date.now())).toBeLessThan(5 * 60_000)
   })
@@ -190,11 +206,50 @@ describe('live shapes: collection predicates and check()', () => {
   })
 })
 
+describe('live shapes: several parts per model', () => {
+  test('a protected field appears and disappears with the right to read it', async () => {
+    // Asset.note: @allow('read', auth().id == ownerId); the asset itself is public
+    await h.db.video.create({ data: { id: 'live-v-note', ownerId: 'ben', public: true, duration: 50, url: 'ok', note: 'secret note' } })
+    const anna = await open('anna', 'Asset')
+    await eventually(() => expect(anna.row('live-v-note')).toMatchObject({ public: true, note: null, duration: 50 }))
+
+    await h.db.asset.update({ where: { id: 'live-v-note' }, data: { ownerId: 'anna' } })
+    await eventually(() => expect(anna.row('live-v-note')).toMatchObject({ note: 'secret note' }))
+
+    await h.db.asset.update({ where: { id: 'live-v-note' }, data: { ownerId: 'ben' } })
+    await eventually(() => expect(anna.row('live-v-note')).toMatchObject({ note: null }))
+  })
+
+  test('inherited fields of a sub model fill in when the base row becomes readable', async () => {
+    // readable as a Video (short), but not as an Asset: the inherited fields are null
+    await h.db.video.create({ data: { id: 'live-v-short', ownerId: 'ben', duration: 5, url: 'ok' } })
+    const anna = await open('anna', 'Video')
+    await eventually(() => expect(anna.row('live-v-short')).toMatchObject({ duration: 5, public: null, ownerId: null }))
+
+    await h.db.asset.update({ where: { id: 'live-v-short' }, data: { public: true } })
+    await eventually(() => expect(anna.row('live-v-short')).toMatchObject({ duration: 5, public: true, ownerId: 'ben' }))
+  })
+
+  test('sub model fields of a base row come and go with the sub model policy', async () => {
+    // Video: @@deny('read', url == 'bad')
+    await h.db.video.create({ data: { id: 'live-v-url', ownerId: 'anna', duration: 50, url: 'ok' } })
+    const anna = await open('anna', 'Asset')
+    await eventually(() => expect(anna.row('live-v-url')).toMatchObject({ kind: 'Video', duration: 50, url: 'ok' }))
+
+    await h.db.video.update({ where: { id: 'live-v-url' }, data: { url: 'bad' } })
+    await eventually(() => {
+      const row = anna.row('live-v-url')!
+      expect(row.kind).toBe('Video')
+      expect(row).not.toHaveProperty('duration')
+    })
+  })
+})
+
 describe("Electric's own Shape class", () => {
   test('receives inserts, but keeps rows that moved out of the shape', async () => {
     await h.db.project.create({ data: { id: 'live-p3', ownerId: 'anna' } })
     await h.db.task.create({ data: { id: 'live-t30', projectId: 'live-p3', title: 't' } })
-    const stream = new ShapeStream({ ...clientFor('anna').shapeOptions('Task'), signal: abort.signal })
+    const stream = new ShapeStream({ ...clientFor('anna').shapeOptions('Task')[0].options, signal: abort.signal })
     const shape = new Shape(stream)
     const moveOuts: unknown[] = []
     stream.subscribe((messages) => {

@@ -48,7 +48,7 @@ type FieldType<S extends SchemaDef, F extends FieldDef> =
   | (F extends { array: true } ? BaseType<S, F['type']>[] : BaseType<S, F['type']>)
   | (F extends { optional: true } ? null : never)
 
-/** A full row: every readable field. */
+/** A row of the model: every readable field, including the ones inherited from base models. */
 export type ModelRow<S extends SchemaDef, M extends GetModels<S>> = {
   [K in ReadableField<S, M>]: FieldType<S, Fields<S, M>[K]>
 }
@@ -56,12 +56,40 @@ export type ModelRow<S extends SchemaDef, M extends GetModels<S>> = {
 export type IdField<S extends SchemaDef, M extends GetModels<S>> = S['models'][M]['idFields'][number] &
   ReadableField<S, M>
 
-export type Select<S extends SchemaDef, M extends GetModels<S>> = { [K in ReadableField<S, M>]?: true }
+/** Fields stored in the model's own table (not inherited from a base model). */
+export type OwnField<S extends SchemaDef, M extends GetModels<S>> = {
+  [K in ReadableField<S, M>]: Fields<S, M>[K] extends { originModel: string } ? never : K
+}[ReadableField<S, M>]
+
+/** Sub models of a polymorphic model, at any depth. */
+export type SubModel<S extends SchemaDef, M extends GetModels<S>> = S['models'][M] extends { subModels: readonly (infer N)[] }
+  ? N extends GetModels<S>
+    ? N | SubModel<S, N>
+    : never
+  : never
+
+type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never
+
+/** The fields sub models add. Present only on rows of that sub model that the user may read as such. */
+export type SubFields<S extends SchemaDef, M extends GetModels<S>> = [SubModel<S, M>] extends [never]
+  ? unknown
+  : Partial<UnionToIntersection<SubModel<S, M> extends infer N ? (N extends GetModels<S> ? Pick<ModelRow<S, N>, OwnField<S, N>> : never) : never>>
+
+/** What reading a model yields: its row, plus the fields of sub models where they apply. */
+export type FullRow<S extends SchemaDef, M extends GetModels<S>> = ModelRow<S, M> & SubFields<S, M>
+
+export type Select<S extends SchemaDef, M extends GetModels<S>> = { [K in keyof FullRow<S, M>]?: true }
 
 /** Row type for a selection: selected fields plus id fields. */
 export type SelectedRow<S extends SchemaDef, M extends GetModels<S>, Sel> = [Sel] extends [undefined]
-  ? ModelRow<S, M>
-  : Pick<ModelRow<S, M>, (keyof Sel & ReadableField<S, M>) | IdField<S, M>>
+  ? FullRow<S, M>
+  : Pick<FullRow<S, M>, (keyof Sel & keyof FullRow<S, M>) | IdField<S, M>>
+
+/** The part of a selected row that the model's own table holds. */
+export type RootRow<S extends SchemaDef, M extends GetModels<S>, Sel> = Pick<
+  ModelRow<S, M>,
+  Extract<keyof SelectedRow<S, M, Sel>, OwnField<S, M>> | IdField<S, M>
+>
 
 /** Small filter on the model's own columns, AND-ed with the policy. */
 export type Where<S extends SchemaDef, M extends GetModels<S>> = {

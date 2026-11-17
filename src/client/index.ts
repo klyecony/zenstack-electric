@@ -1,8 +1,10 @@
 import type { GetModels, SchemaDef } from '@zenstackhq/schema'
 import { columnMap } from '../core/columns.js'
-import type { Select, SelectedRow, Where } from './types.js'
+import { mergeParts, shapeParts, withEmptyLists, type ShapePartInfo } from '../core/parts.js'
+import type { RootRow, Select, SelectedRow, Where } from './types.js'
 
-export type { IdField, ModelRow, ReadableField, Select, SelectedRow, Where } from './types.js'
+export type { PartKind, ShapePartInfo } from '../core/parts.js'
+export type { FullRow, IdField, ModelRow, OwnField, ReadableField, RootRow, Select, SelectedRow, SubFields, SubModel, Where } from './types.js'
 
 export type ElectricClientOptions = {
   /** URL of the shape route. Relative URLs are resolved against the page. Default: `/api/electric`. */
@@ -33,6 +35,9 @@ export type ZenShapeOptions<Row> = {
   // including rows without dates (where Electric's types expect no extensions).
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   parser: Record<string, (value: string) => any>
+  /** Runs on every row after renaming: turns list fields that are NULL in the database into `[]`, like ZenStack. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  transformer: (row: any) => any
   headers?: Record<string, string | (() => string | Promise<string>)>
   fetchClient?: typeof fetch
   /** type carrier only, never set */
@@ -40,13 +45,37 @@ export type ZenShapeOptions<Row> = {
 }
 
 /** Query parameters understood by the shape route. */
-export type ShapeParams = { model: string; select?: string; filter?: string }
+export type ShapeParams = { model: string; part?: string; select?: string; filter?: string }
+
+/** One shape of a model: what it holds, and the options to open it with. */
+export type ShapePart<Row = Record<string, unknown>> = ShapePartInfo & { options: ZenShapeOptions<Row> }
+
+/**
+ * The shapes a model is read as. Most models have one. Polymorphic models and
+ * models with field-level read policies have more; `mergeShapeRows` joins
+ * their rows.
+ *
+ * The first entry is the model's own table. Its row type covers the fields
+ * stored there; fields with a field-level policy arrive in their own part.
+ */
+export type ShapeParts<Root, Merged> = [ShapePart<Root>, ...ShapePart[]] & {
+  /** type carrier only, never set */
+  readonly __merged?: Merged
+}
 
 export type ElectricClient<S extends SchemaDef> = {
+  /**
+   * The shapes to open for a model, always as a list.
+   *
+   * ```ts
+   * const [tasks] = electric.shapeOptions('Task')
+   * new ShapeStream(tasks.options)
+   * ```
+   */
   shapeOptions<M extends GetModels<S>, Sel extends Select<S, M> | undefined = undefined>(
     model: M,
     args?: ShapeOptionsArgs<S, M, Sel>,
-  ): ZenShapeOptions<SelectedRow<S, M, Sel>>
+  ): ShapeParts<RootRow<S, M, Sel>, SelectedRow<S, M, Sel>>
 }
 
 /**
@@ -59,31 +88,56 @@ export function createElectricClient<S extends SchemaDef>(schema: S, options: El
 
   return {
     shapeOptions(model, args = {}) {
-      const params: ShapeParams = { model }
-      if (args.select) {
-        const fields = Object.entries(args.select)
-          .filter(([, on]) => on)
-          .map(([field]) => field)
-        params.select = fields.join(',')
-      }
-      if (args.where && Object.keys(args.where).length > 0) params.filter = JSON.stringify(args.where, bigintJson)
+      const select = args.select
+        ? Object.entries(args.select)
+            .filter(([, on]) => on)
+            .map(([field]) => field)
+        : undefined
+      const filter = args.where && Object.keys(args.where).length > 0 ? JSON.stringify(args.where, bigintJson) : undefined
 
-      const mapping = columnMap(schema, model)
-      const reverse = Object.fromEntries(Object.entries(mapping).map(([column, field]) => [field, column]))
-
-      return {
-        url,
-        params,
-        columnMapper: {
-          decode: (column) => mapping[column] ?? column,
-          encode: (field) => reverse[field] ?? field,
-        },
-        parser: dateParsers,
-        ...(options.headers ? { headers: options.headers } : {}),
-        ...(options.fetchClient ? { fetchClient: options.fetchClient } : {}),
-      }
+      const parts = shapeParts(schema, model, select).map((part, index): ShapePart => {
+        const mapping = columnMap(schema, part.model)
+        const reverse = Object.fromEntries(Object.entries(mapping).map(([column, field]) => [field, column]))
+        return {
+          ...part,
+          options: {
+            url,
+            params: {
+              model,
+              // the root part is the default, so plain models keep the plain URL
+              ...(index === 0 ? {} : { part: part.name }),
+              ...(select ? { select: select.join(',') } : {}),
+              ...(index === 0 && filter ? { filter } : {}),
+            },
+            columnMapper: {
+              decode: (column) => mapping[column] ?? column,
+              encode: (field) => reverse[field] ?? field,
+            },
+            parser: dateParsers,
+            transformer: (row: Record<string, unknown>) => withEmptyLists(part, row),
+            ...(options.headers ? { headers: options.headers } : {}),
+            ...(options.fetchClient ? { fetchClient: options.fetchClient } : {}),
+          },
+        }
+      })
+      return parts as never
     },
   }
+}
+
+/**
+ * Joins the rows of all parts of a model on the id.
+ * `rows[i]` are the current rows of `parts[i]`.
+ *
+ * - Inherited and protected fields are `null` where the user may not read them.
+ * - Fields of a sub model are left out on rows that are not of that sub model,
+ *   or that the user may not read as one.
+ */
+export function mergeShapeRows<Merged>(
+  parts: ShapeParts<unknown, Merged>,
+  rows: readonly (readonly Record<string, unknown>[])[],
+): Merged[] {
+  return mergeParts(parts, rows) as Merged[]
 }
 
 function absolute(url: string): string {

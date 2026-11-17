@@ -1,13 +1,14 @@
 /**
- * Against a real Electric: the rows a shape delivers must be exactly the rows
- * ZenStack returns for the same user. This is the PGlite comparison again, but
- * through `electricHandler` and Electric's own `where` evaluation.
+ * Against a real Electric: what the shapes of a model deliver must be exactly
+ * what ZenStack returns for the same user, row by row and field by field.
+ * This is the PGlite comparison again, but through `electricHandler`,
+ * Electric's own `where` evaluation and the real Electric client.
  *
  *   npm run electric:up && npm run test:electric
  */
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
-import { defaultSelect, FILTER_CASES, MODELS, rowKey, USERS, zenStackKeys, type Auth } from '../fixtures/seed.js'
-import { createHarness, type Harness } from './harness.js'
+import { comparable, FILTER_CASES, MODELS, USERS, zenStackRows } from '../fixtures/seed.js'
+import { createHarness, readModel, type Harness } from './harness.js'
 
 let h: Harness
 
@@ -19,24 +20,11 @@ afterAll(async () => {
   await h?.close()
 })
 
-async function shapeKeys(model: string, auth: Auth, where?: Record<string, unknown>): Promise<string[]> {
-  const select = defaultSelect(model)
-  const result = await h.read(auth, {
-    model,
-    ...(select ? { select: select.join(',') } : {}),
-    ...(where ? { filter: JSON.stringify(where) } : {}),
-  })
-  if (result.code === 'DENIED') return []
-  expect(result.code).toBeUndefined()
-  expect(result.status).toBe(200)
-  return result.rows.map((r) => rowKey(model, r)).sort()
-}
-
 describe('shapes deliver the same rows as ZenStack', () => {
   for (const model of MODELS) {
     for (const [name, auth] of Object.entries(USERS)) {
       test(`${model} as ${name}`, async () => {
-        expect(await shapeKeys(model, auth)).toEqual(await zenStackKeys(h.db, model, auth))
+        expect(comparable(model, await readModel(h, auth, model))).toEqual(await zenStackRows(h.db, model, auth))
       })
     }
   }
@@ -46,7 +34,8 @@ describe('client filters', () => {
   for (const [model, where] of FILTER_CASES) {
     for (const user of ['u1', 'admin', 'anonymous'] as const) {
       test(`${model} ${JSON.stringify(where)} as ${user}`, async () => {
-        expect(await shapeKeys(model, USERS[user]!, where)).toEqual(await zenStackKeys(h.db, model, USERS[user]!, where))
+        const rows = await readModel(h, USERS[user]!, model, { where })
+        expect(comparable(model, rows)).toEqual(await zenStackRows(h.db, model, USERS[user]!, where))
       })
     }
   }
@@ -69,5 +58,24 @@ describe('columns', () => {
     const result = await h.read(USERS.admin!, { model: 'Region', select: 'managerId' })
     expect(result.rows.length).toBeGreaterThan(0)
     expect(Object.keys(result.rows[0]!).sort()).toEqual(['code', 'country', 'managerId'])
+  })
+
+  test('a part of a model is its own shape, on its own table', async () => {
+    // the base table of a sub model: only rows of that sub model, filtered by the base model's policy
+    const base = await h.read(USERS.u1!, { model: 'Video', part: 'Asset' })
+    expect(base.status).toBe(200)
+    expect(base.rows.length).toBeGreaterThan(0)
+    expect(new Set(base.rows.map((r) => r.kind))).toEqual(new Set(['Video']))
+
+    // a protected field: only the id and that field
+    const secret = await h.read(USERS.u1!, { model: 'Image', part: 'Image.secret' })
+    expect(secret.rows.length).toBeGreaterThan(0)
+    for (const row of secret.rows) expect(Object.keys(row).sort()).toEqual(['id', 'secret'])
+  })
+
+  test('a joined part the user may not read is an empty shape, not an error', async () => {
+    // Doc.internal is for admins only
+    const result = await h.read(USERS.u1!, { model: 'Doc', part: 'Doc.internal' })
+    expect(result).toMatchObject({ status: 200, rows: [] })
   })
 })

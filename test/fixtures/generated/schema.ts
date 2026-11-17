@@ -62,6 +62,12 @@ export class SchemaType implements SchemaDef {
                     array: true,
                     relation: { opposite: "owner" }
                 },
+                assets: {
+                    name: "assets",
+                    type: "Asset",
+                    array: true,
+                    relation: { opposite: "owner" }
+                },
                 labels: {
                     name: "labels",
                     type: "String",
@@ -247,6 +253,24 @@ export class SchemaType implements SchemaDef {
                     type: "String",
                     attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("draft") }] }] as readonly AttributeApplication[],
                     default: "draft" as FieldDefault
+                },
+                internal: {
+                    name: "internal",
+                    type: "String",
+                    optional: true,
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "==", ExpressionUtils.literal("admin")) }] }] as readonly AttributeApplication[]
+                },
+                draft: {
+                    name: "draft",
+                    type: "String",
+                    optional: true,
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }, { name: "@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("status"), "==", ExpressionUtils.literal("shared")) }] }] as readonly AttributeApplication[]
+                },
+                keywords: {
+                    name: "keywords",
+                    type: "String",
+                    array: true,
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
                 }
             },
             attributes: [
@@ -780,6 +804,561 @@ export class SchemaType implements SchemaDef {
             attributes: [
                 { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("region"), ["managerId"]), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])) }] },
                 { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("region"), "==", ExpressionUtils._null()), "&&", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("free"))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Asset: {
+            name: "Asset",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "owner"
+                    ] as readonly string[]
+                },
+                owner: {
+                    name: "owner",
+                    type: "User",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("ownerId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "assets", fields: ["ownerId"], references: ["id"] }
+                },
+                public: {
+                    name: "public",
+                    type: "Boolean",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(false) }] }] as readonly AttributeApplication[],
+                    default: false as FieldDefault
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    isDiscriminator: true
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true,
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                reviews: {
+                    name: "reviews",
+                    type: "Review",
+                    array: true,
+                    relation: { opposite: "asset" }
+                }
+            },
+            attributes: [
+                { name: "@@delegate", args: [{ name: "discriminator", value: ExpressionUtils.field("kind") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.field("public") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.literal("u6")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            },
+            isDelegate: true,
+            subModels: ["Video", "Image"]
+        },
+        Video: {
+            name: "Video",
+            baseModel: "Asset",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    originModel: "Asset",
+                    foreignKeyFor: [
+                        "owner"
+                    ] as readonly string[]
+                },
+                owner: {
+                    name: "owner",
+                    type: "User",
+                    originModel: "Asset",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("ownerId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "assets", fields: ["ownerId"], references: ["id"] }
+                },
+                public: {
+                    name: "public",
+                    type: "Boolean",
+                    originModel: "Asset",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(false) }] }] as readonly AttributeApplication[],
+                    default: false as FieldDefault
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    originModel: "Asset",
+                    isDiscriminator: true
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true,
+                    originModel: "Asset",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                reviews: {
+                    name: "reviews",
+                    type: "Review",
+                    array: true,
+                    originModel: "Asset",
+                    relation: { opposite: "asset" }
+                },
+                duration: {
+                    name: "duration",
+                    type: "Int"
+                },
+                url: {
+                    name: "url",
+                    type: "String"
+                },
+                frames: {
+                    name: "frames",
+                    type: "Frame",
+                    array: true,
+                    relation: { opposite: "video" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.field("public") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.literal("u6")) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("duration"), "<", ExpressionUtils.literal(10)) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("url"), "==", ExpressionUtils.literal("bad")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Image: {
+            name: "Image",
+            baseModel: "Asset",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    originModel: "Asset",
+                    foreignKeyFor: [
+                        "owner"
+                    ] as readonly string[]
+                },
+                owner: {
+                    name: "owner",
+                    type: "User",
+                    originModel: "Asset",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("ownerId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "assets", fields: ["ownerId"], references: ["id"] }
+                },
+                public: {
+                    name: "public",
+                    type: "Boolean",
+                    originModel: "Asset",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(false) }] }] as readonly AttributeApplication[],
+                    default: false as FieldDefault
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    originModel: "Asset",
+                    isDiscriminator: true
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true,
+                    originModel: "Asset",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                reviews: {
+                    name: "reviews",
+                    type: "Review",
+                    array: true,
+                    originModel: "Asset",
+                    relation: { opposite: "asset" }
+                },
+                width: {
+                    name: "width",
+                    type: "Int"
+                },
+                imageKind: {
+                    name: "imageKind",
+                    type: "String",
+                    isDiscriminator: true
+                },
+                galleryId: {
+                    name: "galleryId",
+                    type: "String",
+                    optional: true,
+                    foreignKeyFor: [
+                        "gallery"
+                    ] as readonly string[]
+                },
+                gallery: {
+                    name: "gallery",
+                    type: "Gallery",
+                    optional: true,
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("galleryId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "images", fields: ["galleryId"], references: ["id"] }
+                },
+                secret: {
+                    name: "secret",
+                    type: "String",
+                    optional: true,
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                format: {
+                    name: "format",
+                    type: "String",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("png") }] }, { name: "@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "!=", ExpressionUtils.literal("admin")) }] }] as readonly AttributeApplication[],
+                    default: "png" as FieldDefault
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.field("public") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.literal("u6")) }] },
+                { name: "@@delegate", args: [{ name: "discriminator", value: ExpressionUtils.field("imageKind") }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("width"), ">", ExpressionUtils.literal(100)) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            },
+            isDelegate: true,
+            subModels: ["Photo", "Drawing"]
+        },
+        Photo: {
+            name: "Photo",
+            baseModel: "Image",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    originModel: "Asset",
+                    foreignKeyFor: [
+                        "owner"
+                    ] as readonly string[]
+                },
+                owner: {
+                    name: "owner",
+                    type: "User",
+                    originModel: "Asset",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("ownerId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "assets", fields: ["ownerId"], references: ["id"] }
+                },
+                public: {
+                    name: "public",
+                    type: "Boolean",
+                    originModel: "Asset",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(false) }] }] as readonly AttributeApplication[],
+                    default: false as FieldDefault
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    originModel: "Asset",
+                    isDiscriminator: true
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true,
+                    originModel: "Asset",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                reviews: {
+                    name: "reviews",
+                    type: "Review",
+                    array: true,
+                    originModel: "Asset",
+                    relation: { opposite: "asset" }
+                },
+                width: {
+                    name: "width",
+                    type: "Int",
+                    originModel: "Image"
+                },
+                imageKind: {
+                    name: "imageKind",
+                    type: "String",
+                    originModel: "Image",
+                    isDiscriminator: true
+                },
+                galleryId: {
+                    name: "galleryId",
+                    type: "String",
+                    optional: true,
+                    originModel: "Image",
+                    foreignKeyFor: [
+                        "gallery"
+                    ] as readonly string[]
+                },
+                gallery: {
+                    name: "gallery",
+                    type: "Gallery",
+                    optional: true,
+                    originModel: "Image",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("galleryId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "images", fields: ["galleryId"], references: ["id"] }
+                },
+                secret: {
+                    name: "secret",
+                    type: "String",
+                    optional: true,
+                    originModel: "Image",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                format: {
+                    name: "format",
+                    type: "String",
+                    originModel: "Image",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("png") }] }, { name: "@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "!=", ExpressionUtils.literal("admin")) }] }] as readonly AttributeApplication[],
+                    default: "png" as FieldDefault
+                },
+                camera: {
+                    name: "camera",
+                    type: "String"
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.field("public") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.literal("u6")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("width"), ">", ExpressionUtils.literal(100)) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("camera"), "==", ExpressionUtils.literal("open")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Drawing: {
+            name: "Drawing",
+            baseModel: "Image",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    originModel: "Asset",
+                    foreignKeyFor: [
+                        "owner"
+                    ] as readonly string[]
+                },
+                owner: {
+                    name: "owner",
+                    type: "User",
+                    originModel: "Asset",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("ownerId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "assets", fields: ["ownerId"], references: ["id"] }
+                },
+                public: {
+                    name: "public",
+                    type: "Boolean",
+                    originModel: "Asset",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(false) }] }] as readonly AttributeApplication[],
+                    default: false as FieldDefault
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    originModel: "Asset",
+                    isDiscriminator: true
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true,
+                    originModel: "Asset",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                reviews: {
+                    name: "reviews",
+                    type: "Review",
+                    array: true,
+                    originModel: "Asset",
+                    relation: { opposite: "asset" }
+                },
+                width: {
+                    name: "width",
+                    type: "Int",
+                    originModel: "Image"
+                },
+                imageKind: {
+                    name: "imageKind",
+                    type: "String",
+                    originModel: "Image",
+                    isDiscriminator: true
+                },
+                galleryId: {
+                    name: "galleryId",
+                    type: "String",
+                    optional: true,
+                    originModel: "Image",
+                    foreignKeyFor: [
+                        "gallery"
+                    ] as readonly string[]
+                },
+                gallery: {
+                    name: "gallery",
+                    type: "Gallery",
+                    optional: true,
+                    originModel: "Image",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("galleryId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "images", fields: ["galleryId"], references: ["id"] }
+                },
+                secret: {
+                    name: "secret",
+                    type: "String",
+                    optional: true,
+                    originModel: "Image",
+                    attributes: [{ name: "@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }] as readonly AttributeApplication[]
+                },
+                format: {
+                    name: "format",
+                    type: "String",
+                    originModel: "Image",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("png") }] }, { name: "@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "!=", ExpressionUtils.literal("admin")) }] }] as readonly AttributeApplication[],
+                    default: "png" as FieldDefault
+                },
+                tool: {
+                    name: "tool",
+                    type: "String"
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.field("public") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.literal("u6")) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("width"), ">", ExpressionUtils.literal(100)) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Review: {
+            name: "Review",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                assetId: {
+                    name: "assetId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "asset"
+                    ] as readonly string[]
+                },
+                asset: {
+                    name: "asset",
+                    type: "Asset",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("assetId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "reviews", fields: ["assetId"], references: ["id"] }
+                },
+                stars: {
+                    name: "stars",
+                    type: "Int"
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("asset"), ["public"]), "&&", ExpressionUtils.binary(ExpressionUtils.field("stars"), ">", ExpressionUtils.literal(1))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("check", [ExpressionUtils.field("asset")]) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Frame: {
+            name: "Frame",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                videoId: {
+                    name: "videoId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "video"
+                    ] as readonly string[]
+                },
+                video: {
+                    name: "video",
+                    type: "Video",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("videoId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "frames", fields: ["videoId"], references: ["id"] }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("video"), ["public"]), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("video"), ["duration"]), "<", ExpressionUtils.literal(100))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("video"), ["ownerId"]), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Gallery: {
+            name: "Gallery",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                images: {
+                    name: "images",
+                    type: "Image",
+                    array: true,
+                    relation: { opposite: "gallery" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("images"), "?", ExpressionUtils.field("public")) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("images"), "^", ExpressionUtils.binary(ExpressionUtils.field("width"), ">", ExpressionUtils.literal(5))), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "==", ExpressionUtils.literal("admin"))) }] }
             ] as readonly AttributeApplication[],
             idFields: ["id"],
             uniqueFields: {

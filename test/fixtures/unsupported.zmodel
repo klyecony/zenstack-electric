@@ -143,17 +143,3 @@ model Phrase {
 
   @@allow('read', contains(text, needle))
 }
-
-// polymorphic models
-model Asset {
-  id      String  @id
-  ownerId String
-  type    String
-
-  @@delegate(type)
-  @@allow('read', auth().id == ownerId)
-}
-
-model Video extends Asset {
-  url String
-}

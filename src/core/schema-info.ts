@@ -102,7 +102,6 @@ export function hasFieldReadPolicy(field: FieldDef): boolean {
 /** Reasons a whole model cannot be served as a shape, regardless of its policies. */
 export function modelBlocker(schema: SchemaDef, model: string): string | undefined {
   const def = requireModel(schema, model)
-  if (def.isDelegate || def.baseModel) return 'polymorphic models (@@delegate) are not supported yet'
   if (def.isView) return 'views cannot be synced by Electric'
   if (schema.provider.type !== 'postgresql') return `Electric needs PostgreSQL, the schema uses ${schema.provider.type}`
   return undefined
@@ -149,8 +148,9 @@ export function resolveRelation(schema: SchemaDef, model: string, field: string)
   const toModel = fieldDef.type
   const blocker = modelBlocker(schema, toModel)
   if (blocker) throw new UnsupportedPolicyError(`relation "${model}.${field}" points to "${toModel}": ${blocker}`)
+  // inherited relation: its keys live in the base model's table
   if (fieldDef.originModel && fieldDef.originModel !== model) {
-    throw new UnsupportedPolicyError(`relation "${model}.${field}" is inherited from "${fieldDef.originModel}", which is not supported yet`)
+    return [baseHop(schema, model, fieldDef.originModel), ...resolveRelation(schema, fieldDef.originModel, field)]
   }
   const table = tableOf(schema, toModel)
   const toMany = !!fieldDef.array
@@ -203,6 +203,57 @@ export function resolveRelation(schema: SchemaDef, model: string, field: string)
       toMany,
     },
   ]
+}
+
+/**
+ * From a polymorphic sub model's table to the table of one of its base models.
+ * Both hold the same id, and the base row always exists.
+ */
+export function baseHop(schema: SchemaDef, model: string, base: string): Hop {
+  const ids = requireModel(schema, model).idFields
+  const local = ids.map((f) => columnOf(requireField(schema, model, f)))
+  const remote = ids.map((f) => columnOf(requireField(schema, base, f)))
+  return {
+    field: `(base ${base})`,
+    fromModel: model,
+    toModel: base,
+    table: tableOf(schema, base),
+    local,
+    remote,
+    localNullable: false,
+    remoteNullable: false,
+    owned: true,
+    canBeMissing: false,
+    toMany: false,
+  }
+}
+
+/** The base models of `model`, nearest first. */
+export function ancestors(schema: SchemaDef, model: string): string[] {
+  const out: string[] = []
+  let current = requireModel(schema, model).baseModel
+  while (current) {
+    out.push(current)
+    current = requireModel(schema, current).baseModel
+  }
+  return out
+}
+
+/** Direct and indirect sub models of `model`, each with its direct base. */
+export function descendants(schema: SchemaDef, model: string): { model: string; base: string }[] {
+  const out: { model: string; base: string }[] = []
+  for (const sub of requireModel(schema, model).subModels ?? []) {
+    out.push({ model: sub, base: model }, ...descendants(schema, sub))
+  }
+  return out
+}
+
+/** The discriminator column of a delegate model and the value that marks rows of `sub`. */
+export function discriminator(schema: SchemaDef, base: string, sub: string): { column: Column; value: string } {
+  const def = requireModel(schema, base)
+  const field = Object.values(def.fields).find((f) => f.isDiscriminator && isColumnField(f))
+  if (!field) throw new UnsupportedPolicyError(`"${base}" has no discriminator field`)
+  return { column: columnInfo(schema, base, field.name), value: requireModel(schema, sub).delegateMap ?? sub }
 }
 
 /** Mirrors ZenStack's naming of implicit many-to-many join tables. */
@@ -261,14 +312,19 @@ export function resolvePath(schema: SchemaDef, model: string, members: readonly 
   let current = model
   for (let i = 0; i < members.length; i++) {
     const name = members[i]!
-    const fieldDef = requireField(schema, current, name)
+    let fieldDef = requireField(schema, current, name)
     const last = i === members.length - 1
+    // an inherited scalar lives in the base model's table (relations handle this themselves)
+    if (!fieldDef.relation && fieldDef.originModel && fieldDef.originModel !== current) {
+      hops.push(baseHop(schema, current, fieldDef.originModel))
+      current = fieldDef.originModel
+      fieldDef = requireField(schema, current, name)
+    }
     if (fieldDef.relation) {
       if (fieldDef.array) {
         throw new UnsupportedPolicyError(`"${current}.${name}" is a to-many relation and has no single value; use a collection predicate`)
       }
-      const hop = resolveRelation(schema, current, name)[0]!
-      hops.push(hop)
+      hops.push(...resolveRelation(schema, current, name))
       current = fieldDef.type
       if (last) {
         const idField = requireModel(schema, current).idFields[0]

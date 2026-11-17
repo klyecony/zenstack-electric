@@ -28,6 +28,15 @@ export const MODELS = [
   'Space',
   'Region',
   'Shop',
+  // polymorphic
+  'Asset',
+  'Video',
+  'Image',
+  'Photo',
+  'Drawing',
+  'Review',
+  'Frame',
+  'Gallery',
 ] as const
 
 /**
@@ -62,11 +71,6 @@ export const USERS: Record<string, Auth> = {
   noTeam: { id: 'u3' },
   stranger: { id: 'nobody', teamId: 'none', role: 'member', name: '%', labels: ['zzz'], memberships: [] },
   anonymous: null,
-}
-
-/** `User` has a field-level policy on `phone`, so shapes on it need an explicit select. */
-export function defaultSelect(model: string): string[] | undefined {
-  return model === 'User' ? ['name'] : undefined
 }
 
 export function idFields(model: string): readonly string[] {
@@ -134,9 +138,20 @@ export async function seed(db: Db): Promise<void> {
         ownerId: maybe(pick(userIds)),
         archived: rand() < 0.3 ? null : rand() < 0.5,
         status: pick(['draft', 'public', 'shared']),
+        internal: maybe('internal', 0.2),
+        draft: maybe('draft', 0.2),
+        keywords: pick([[], ['k1'], ['k1', 'k2']]),
       },
     })
   }
+  // @@deny('read', archived): NULL does not deny, only TRUE does
+  await db.doc.createMany({
+    data: [
+      { id: 'd-archived-null', ownerId: 'u1', archived: null, status: 'draft', draft: 'mine', keywords: ['k'] },
+      { id: 'd-archived-true', ownerId: 'u1', archived: true, status: 'draft' },
+      { id: 'd-archived-false', ownerId: 'u1', archived: false, status: 'shared', draft: 'hidden by the deny on the field', internal: 'i' },
+    ],
+  })
   for (let i = 0; i < 8; i++) {
     await db.team.create({ data: { id: `team${i}`, name: 'n' } })
     if (rand() < 0.6) await db.teamLead.create({ data: { id: `lead${i}`, teamId: `team${i}`, userId: pick(userIds) } })
@@ -207,6 +222,11 @@ export async function seed(db: Db): Promise<void> {
       { id: 'od-nullowner', orgId: 'o-noowner', authorId: 'u1', title: 'pub', kind: 'private', ...plainDoc },
       // same, but the owner is someone else: blocked
       { id: 'od-otherowner', orgId: 'o-owned', authorId: 'u1', title: 'pub', kind: 'private', ...plainDoc },
+      // contains(title, auth().name, true): only matches when case is ignored (u2 is called "Hello")
+      { id: 'od-case', orgId: null, authorId: null, title: 'say HELLO', kind: 'named', ...plainDoc },
+      // isEmpty(tags) is never TRUE in ZenStack, so this one stays hidden
+      { id: 'od-untagged', orgId: null, authorId: null, title: 'plain', kind: 'untagged', ...plainDoc },
+      { id: 'od-tagged', orgId: null, authorId: null, title: 'plain', kind: 'tagged', tags: ['zz'], editors: [] },
     ],
   })
   for (let i = 0; i < 80; i++) {
@@ -263,18 +283,105 @@ export async function seed(db: Db): Promise<void> {
       },
     })
   }
+
+  await seedPolymorphic(db, rand)
 }
 
-/** Keys of the rows ZenStack itself returns for this user: the reference every filter is compared with. */
-export async function zenStackKeys(db: Db, model: string, auth: Auth, where?: Record<string, unknown>): Promise<string[]> {
+/** Asset -> Video, Asset -> Image -> Photo / Drawing, and the models that point at them. */
+async function seedPolymorphic(db: Db, rand: () => number): Promise<void> {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(rand() * items.length)]!
+  for (const id of ['g-pub', 'g-private', 'g-empty', 'g-wide']) await db.gallery.create({ data: { id } })
+
+  // Each row is here for a reason; the names say which rule they are about.
+  const videos = [
+    { id: 'v-own', ownerId: 'u1', duration: 50, url: 'ok', note: 'mine' },
+    { id: 'v-pub', ownerId: 'u2', public: true, duration: 50, url: 'ok', note: 'not yours' },
+    // readable only as a Video: the base row is not, so the inherited fields are null
+    { id: 'v-short', ownerId: 'u2', duration: 5, url: 'ok' },
+    { id: 'v-short-bad', ownerId: 'u2', duration: 5, url: 'bad' },
+    // readable only as an Asset: the Video rule denies it, so the video fields are missing
+    { id: 'v-pub-bad', ownerId: 'u2', public: true, duration: 50, url: 'bad' },
+    // the base model's deny also applies to the sub model
+    { id: 'v-u6-short', ownerId: 'u6', duration: 5, url: 'ok' },
+    { id: 'v-u6-pub', ownerId: 'u6', public: true, duration: 50, url: 'ok' },
+    { id: 'v-none', ownerId: 'u2', duration: 50, url: 'ok' },
+    { id: 'v-admin', ownerId: 'u5', duration: 500, url: 'ok', note: 'admin' },
+  ]
+  for (const data of videos) await db.video.create({ data })
+
+  const photos = [
+    { id: 'ph-own', ownerId: 'u1', width: 10, camera: 'x', secret: 's1', format: 'jpg', note: 'mine', galleryId: 'g-private' },
+    { id: 'ph-pub', ownerId: 'u2', public: true, width: 20, camera: 'x', secret: 's2', galleryId: 'g-pub' },
+    // readable only as a Photo
+    { id: 'ph-open', ownerId: 'u2', width: 3, camera: 'open', secret: 's3' },
+    // the Image rule denies wide images: Image and Photo fields are missing, the Asset stays
+    { id: 'ph-own-wide', ownerId: 'u1', width: 200, camera: 'x', secret: 's4' },
+    { id: 'ph-pub-wide', ownerId: 'u2', public: true, width: 200, camera: 'open', galleryId: 'g-wide' },
+    { id: 'ph-admin', ownerId: 'u5', width: 4, camera: 'x', secret: 's5', format: 'raw' },
+  ]
+  for (const data of photos) await db.photo.create({ data })
+
+  const drawings = [
+    { id: 'dr-own', ownerId: 'u1', tool: 'pen', width: 4, secret: 's6' },
+    { id: 'dr-pub', ownerId: 'u5', public: true, tool: 'ink', width: 7, galleryId: 'g-pub' },
+    { id: 'dr-none', ownerId: 'u2', tool: 'pen', width: 2, galleryId: 'g-private' },
+  ]
+  for (const data of drawings) await db.drawing.create({ data })
+
+  const owners = ['u1', 'u2', 'u4', 'u5', 'u6']
+  for (let i = 0; i < 12; i++) {
+    await db.video.create({
+      data: { id: `v${i}`, ownerId: pick(owners), public: rand() < 0.4, duration: pick([5, 50]), url: pick(['ok', 'ok', 'bad']) },
+    })
+    await db.photo.create({
+      data: { id: `ph${i}`, ownerId: pick(owners), public: rand() < 0.4, width: pick([1, 6, 150]), camera: pick(['open', 'x']), secret: 's' },
+    })
+  }
+
+  const assetIds = [...videos, ...photos, ...drawings].map((a) => a.id)
+  for (const [i, assetId] of assetIds.entries()) {
+    await db.review.create({ data: { id: `r${i}`, assetId, stars: (i % 3) + 1 } })
+  }
+  for (const [i, video] of videos.entries()) await db.frame.create({ data: { id: `fr${i}`, videoId: video.id } })
+}
+
+function delegateOf(db: Db, auth: Auth, model: string) {
   const policyDb = db.$use(new PolicyPlugin())
   const client = auth ? policyDb.$setAuth(auth as never) : policyDb.$setAuth(undefined)
-  const delegate = (client as unknown as Record<string, { findMany: (args: unknown) => Promise<Record<string, unknown>[]> }>)[
+  return (client as unknown as Record<string, { findMany: (args: unknown) => Promise<Record<string, unknown>[]> }>)[
     model[0]!.toLowerCase() + model.slice(1)
   ]!
+}
+
+/** Keys of the rows ZenStack itself returns for this user. */
+export async function zenStackKeys(db: Db, model: string, auth: Auth, where?: Record<string, unknown>): Promise<string[]> {
   const select = Object.fromEntries(idFields(model).map((f) => [f, true]))
-  const rows = await delegate.findMany({ ...(where ? { where } : {}), select })
+  const rows = await delegateOf(db, auth, model).findMany({ ...(where ? { where } : {}), select })
   return rows.map((r) => rowKey(model, r)).sort()
+}
+
+/**
+ * The rows ZenStack itself returns for this user, with all their fields:
+ * the reference everything is compared with.
+ */
+export async function zenStackRows(db: Db, model: string, auth: Auth, where?: Record<string, unknown>): Promise<Record<string, unknown>[]> {
+  const rows = await delegateOf(db, auth, model).findMany(where ? { where } : {})
+  return comparable(model, rows)
+}
+
+/** Rows in a form two sources can be compared in: sorted, dates as ISO strings, undefined fields dropped. */
+export function comparable(model: string, rows: readonly Record<string, unknown>[]): Record<string, unknown>[] {
+  return rows
+    .map((row) => {
+      const out: Record<string, unknown> = {}
+      for (const key of Object.keys(row).sort()) {
+        const value = row[key]
+        if (value === undefined) continue
+        out[key] = value instanceof Date ? value.toISOString() : value
+      }
+      return out
+    })
+    .sort((a, b) => rowKey(model, a).localeCompare(rowKey(model, b)))
 }
 
 /** Client filters used in both test suites. */

@@ -52,9 +52,11 @@ For each request the handler:
 
 | Status | Meaning |
 |---|---|
-| 400 | invalid `select` or `filter` |
-| 403 | `DENIED`: the policies grant this user no rows · `UNSUPPORTED`: the policy can't be translated yet |
+| 400 | invalid `select`, `filter` or `part` |
+| 403 | `DENIED`: the policies grant this user no rows · `UNSUPPORTED`: the policy can't be translated |
 | 404 | unknown model |
+
+`DENIED` is only returned for a model's own table. The other [parts of a model](#models-that-need-several-shapes) are served as an empty shape when the user may not read them, because their fields are then simply missing.
 
 At startup the handler logs every model that cannot be synced, with the reason. Pass `onUnreadableModels` to handle that list yourself.
 
@@ -68,19 +70,19 @@ import { schema } from './zenstack/schema'
 const electric = createElectricClient(schema) // default URL: /api/electric
 
 // all tasks the user may read
-const tasks = electric.shapeOptions('Task')
+const [tasks] = electric.shapeOptions('Task')
 
 // two shapes on one table: team members' names, and my own full profile
-const team = electric.shapeOptions('User', { select: { name: true } })
-const me = electric.shapeOptions('User', { where: { id: myId } })
+const [team] = electric.shapeOptions('User', { select: { name: true } })
+const [me] = electric.shapeOptions('User', { where: { id: myId } })
 
-new Shape(new ShapeStream(team)).subscribe(({ rows }) => render(rows))
+new Shape(new ShapeStream(team.options)).subscribe(({ rows }) => render(rows))
 ```
 
-`shapeOptions` returns options for Electric's `ShapeStream`. Rows arrive with field names rather than `@map` column names, `DateTime` values become `Date`, and the row type follows your schema and `select`.
+`shapeOptions` always returns a list of shapes. For most models it has one entry. Each entry has `options` for Electric's `ShapeStream`. Rows arrive with field names rather than `@map` column names, `DateTime` values become `Date`, list fields that are NULL in the database become `[]`, and the row type follows your schema and `select`.
 
 - **`select`**: the fields to sync. The id fields are always added. If you leave it out, you get every readable field.
-- **`where`**: equality, `null`, `{ equals }` or `{ in: [...] }` on the model's own fields. Several fields are AND-ed together.
+- **`where`**: equality, `null`, `{ equals }` or `{ in: [...] }` on the model's fields. Several fields are AND-ed together.
 
 Every distinct combination of model, `select`, `where` and user is a separate shape in Electric. A few broad shapes, filtered locally, are usually cheaper than many narrow ones.
 
@@ -90,14 +92,53 @@ Every distinct combination of model, `select`, `where` and user is a separate sh
 import { createCollection } from '@tanstack/db'
 import { electricCollectionOptions } from '@tanstack/electric-db-collection'
 
+const [tasks] = electric.shapeOptions('Task')
+
 export const taskCollection = createCollection(
   electricCollectionOptions({
     id: 'tasks',
     getKey: (task) => task.id,
-    shapeOptions: electric.shapeOptions('Task'),
+    shapeOptions: tasks.options,
   }),
 )
 ```
+
+### Models that need several shapes
+
+An Electric shape is one table with one row filter. Two things in a ZenStack schema don't fit into that, and `shapeOptions` returns more than one entry for them:
+
+- **Field-level read policies** (`secret String @allow('read', auth().id == ownerId)`). ZenStack keeps the row and returns `null` for the field where the rule fails. Such a field gets a shape of its own, holding the id and the field, filtered by the model's policy and the field's.
+- **Polymorphic models** (`Video extends Asset`). A video is stored in two tables with the same id. Each table is a shape, filtered by the policy of its own model, just as ZenStack filters each side of its join.
+
+```ts
+const parts = electric.shapeOptions('Video')
+parts.map((p) => [p.name, p.kind])
+// [['Video', 'root'], ['Asset', 'base'], ['Asset.note', 'field']]
+```
+
+| `kind` | Holds | Where the user may not read it |
+|---|---|---|
+| `root` | the model's own table; its rows decide which rows exist | the row is not there |
+| `base` | a base model's table: the inherited fields | the fields are `null` |
+| `sub` | a sub model's table, when you read the base model | the fields are left out |
+| `field` | one field with a field-level policy | the field is `null` |
+
+Open every entry and join the rows on the id with `mergeShapeRows`. The result is what ZenStack's `findMany` returns for that user:
+
+```ts
+import { mergeShapeRows } from 'zenstack-electric/client'
+
+const collections = parts.map((part) =>
+  createCollection(electricCollectionOptions({ id: part.name, getKey: (row) => row.id, shapeOptions: part.options })),
+)
+
+// whenever one of them changes:
+const videos = mergeShapeRows(parts, collections.map((c) => c.toArray))
+```
+
+With `select`, only the entries that deliver a selected field are returned. Reading `Asset` with `select: { public: true }` is a single shape again.
+
+The parts update independently. For a moment after a change, a row can show the new value of one part and the old value of another.
 
 ### Rows that leave a shape
 
@@ -112,9 +153,10 @@ Rows that enter a shape arrive as normal inserts in both cases. Policies that on
 
 | | Comes from |
 |---|---|
-| Table | the model, `@@map`, `@@schema` |
+| Table | the model, `@@map`, `@@schema`; for polymorphic models also the tables of base and sub models |
 | Columns | all scalar fields except `@omit`, named via `@map` |
 | Rows | `@@allow` / `@@deny` rules for `read` or `all` |
+| Single values | `@allow` / `@deny` on a field, for `read` or `all` |
 
 A model without any read rule is denied, just as in ZenStack.
 
@@ -151,11 +193,7 @@ Electric cannot express them:
 - **Comparing two fields more than one relation apart** (`ownerId == branch.tree.ownerId`), or with `<`, `>` across a relation.
 - **A field as the search value** of `contains`, `startsWith`, `endsWith`.
 - **Computed fields** in policies, and **views**.
-
-Not built yet:
-
-- **Polymorphic models** (`@@delegate`).
-- **Field-level read policies** (`@allow('read', …)` on a field): such fields can't be selected, and a shape on that model needs an explicit `select` without them.
+- **A field-level policy on an id field**: Electric needs the primary key in every shape.
 
 ## Writing and optimistic updates
 
@@ -202,10 +240,13 @@ electricCollectionOptions({
 import { createReadAccess } from 'zenstack-electric'
 
 const access = createReadAccess(schema)
-access.report // [{ model: 'Folder', readable: false, reason: '…' }, …]
+access.report // [{ model: 'Timed', readable: false, reason: 'now() cannot be supported: …' }, …]
 access.resolve('Task', { id: 'u1' }, { select: ['title'] })
 // { table: 'tasks', columns: ['id', 'title'],
 //   where: '"project_id" IN (SELECT "id" FROM "Project" WHERE "ownerId" = $1)', params: ['u1'] }
+
+access.parts('Video') // the shapes a model is read as: [{ name: 'Video', kind: 'root', … }, { name: 'Asset', kind: 'base', … }]
+access.resolve('Video', { id: 'u1' }, { part: 'Asset' }) // table, columns and filter of one of them
 ```
 
 ## Development
