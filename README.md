@@ -48,7 +48,7 @@ For each request the handler:
 
 1. calls `getAuth`, compiles the model's read policy for that user, and validates `select` and `where`,
 2. sets `table`, `columns`, `where`, `params` and `secret` itself, and forwards only Electric's protocol parameters (`offset`, `handle`, `live`, `cursor`, …) from the client,
-3. returns Electric's response with `cache-control: private, no-store` and `Vary: Cookie, Authorization`, and without Electric's `access-control-allow-origin: *`. Shapes are per user, so a shared cache must never serve them to someone else.
+3. returns Electric's response with `cache-control: private, no-store` and `Vary: Cookie, Authorization`, and without Electric's `access-control-allow-origin: *`. Shapes are per user, so a shared cache must never serve them to someone else. Which origins may read the route is up to your CORS setup; Electric's `access-control-expose-headers` is kept, so a client on another origin can read `electric-handle`, `electric-offset` and the other protocol headers.
 
 | Status | Meaning |
 |---|---|

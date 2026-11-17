@@ -35,7 +35,11 @@ const PROTOCOL_PARAMS = new Set([
 // Not forwarded: `subset__*` (on-demand subsets). Electric evaluates them as SQL,
 // so a client could probe other tables through subqueries.
 
-/** Response headers that must not be passed through. */
+/**
+ * Response headers that must not be passed through. Which origins may read a
+ * shape is the app's CORS decision; `access-control-expose-headers` stays, so a
+ * cross-origin client can read `electric-handle`, `electric-offset`, ….
+ */
 const DROP_HEADERS = new Set([
   'content-encoding',
   'content-length',
@@ -44,7 +48,6 @@ const DROP_HEADERS = new Set([
   'keep-alive',
   'access-control-allow-origin',
   'access-control-allow-credentials',
-  'access-control-expose-headers',
   'cache-control',
   'vary',
 ])

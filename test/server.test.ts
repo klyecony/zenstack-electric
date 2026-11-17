@@ -14,6 +14,7 @@ function setup(auth: unknown = { id: 'u1', teamId: 't1', role: 'member' }) {
         'electric-offset': '0_0',
         'cache-control': 'public, max-age=60',
         'access-control-allow-origin': '*',
+        'access-control-expose-headers': 'electric-handle,electric-offset',
         'content-encoding': 'gzip',
       },
     })
@@ -82,6 +83,7 @@ describe('electricHandler', () => {
     expect(res.headers.get('access-control-allow-origin')).toBeNull()
     expect(res.headers.get('content-encoding')).toBeNull()
     expect(res.headers.get('electric-handle')).toBe('h1')
+    expect(res.headers.get('access-control-expose-headers')).toBe('electric-handle,electric-offset')
   })
 
   test('refuses without asking Electric', async () => {
