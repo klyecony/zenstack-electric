@@ -33,11 +33,11 @@ const DROP_HEADERS = new Set([
 /**
  * Shape route in front of Electric, as a web-standard handler.
  *
- * The client sends only `model`, optional `select` (comma-separated fields)
- * and optional `filter` (JSON, see `ShapeWhere`), plus Electric's protocol
- * parameters. Table,
- * columns, row filter and secret are always set here, from the schema and the
- * user's policies.
+ * The client sends only `model`, optional `part` (see `shapeParts`), optional
+ * `select` (comma-separated fields) and optional `filter` (JSON, see
+ * `ShapeWhere`), plus Electric's protocol parameters. Table, columns, row
+ * filter and secret are always set here, from the schema and the user's
+ * policies.
  */
 export function electricHandler(options) {
     const access = createReadAccess(options.schema);
@@ -116,6 +116,9 @@ const STATUS = {
 };
 function readShapeRequest(params) {
     const request = {};
+    const part = params.get('part');
+    if (part)
+        request.part = part;
     const select = params.get('select');
     if (select)
         request.select = select.split(',').map((s) => s.trim()).filter(Boolean);

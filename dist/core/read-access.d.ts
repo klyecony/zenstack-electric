@@ -1,10 +1,16 @@
 import type { SchemaDef } from '@zenstackhq/schema';
-/** Simple filter on the model's own columns: equality, `null`, or `{ in: [...] }`, all AND-ed. */
+import { type ShapePartInfo } from './parts.js';
+/** Simple filter on the model's fields: equality, `null`, or `{ in: [...] }`, all AND-ed. */
 export type ShapeWhere = Record<string, unknown>;
 export type ShapeRequest = {
+    /**
+     * Which part of the model to read (see `shapeParts`). Defaults to the root
+     * part: the model's own table.
+     */
+    part?: string;
     /** Fields to sync. Defaults to all readable fields. Id fields are always added. */
     select?: readonly string[];
-    /** Narrows the shape further. Always AND-ed with the policy. */
+    /** Narrows the root part further. Always AND-ed with the policy. */
     where?: ShapeWhere;
 };
 export type ResolvedShape = {
@@ -28,7 +34,9 @@ export type ModelReport = {
 export type ReadAccess = {
     /** One entry per model: can it be synced, and if not, why. */
     readonly report: ModelReport[];
-    /** Table, columns and row filter for one user and one shape request. Throws `AccessError`. */
+    /** The shapes a model is read as. Needs no user: it only depends on the schema. */
+    parts(model: string, select?: readonly string[]): ShapePartInfo[];
+    /** Table, columns and row filter for one user and one part of a model. Throws `AccessError`. */
     resolve(model: string, auth: unknown, request?: ShapeRequest): ResolvedShape;
 };
 /**

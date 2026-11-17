@@ -1,8 +1,9 @@
-import { buildWhere } from './bind.js';
+import { fieldCondition, modelCondition, onColumn } from './bind.js';
 import { PolicyCompiler } from './compile.js';
-import { and, not } from './emit.js';
+import { and, not, toWhere } from './emit.js';
 import { AccessError, UnsupportedPolicyError } from './errors.js';
-import { columnInfo, columnOf, electricTableName, hasFieldReadPolicy, isColumnField, modelBlocker, tableOf } from './schema-info.js';
+import { shapeParts } from './parts.js';
+import { ancestors, columnOf, discriminator, electricTableName, hasFieldReadPolicy, isColumnField, modelBlocker, requireField, resolvePath, tableOf, } from './schema-info.js';
 /**
  * Compiles the read policies of every model once. Models whose policies use
  * constructs the compiler does not know are reported and refused, never
@@ -10,24 +11,50 @@ import { columnInfo, columnOf, electricTableName, hasFieldReadPolicy, isColumnFi
  */
 export function createReadAccess(schema) {
     const compiler = new PolicyCompiler(schema);
-    const models = new Map();
-    for (const name of Object.keys(schema.models))
-        models.set(name, analyze(compiler, name));
-    const report = [...models.values()].map((m) => m.blocked ? { model: m.name, readable: false, reason: m.blocked } : { model: m.name, readable: true });
+    const blocked = new Map();
+    for (const name of Object.keys(schema.models)) {
+        const reason = whyBlocked(compiler, name);
+        if (reason)
+            blocked.set(name, reason);
+    }
+    // a sub model needs its base models: their tables hold the inherited fields
+    for (const name of Object.keys(schema.models)) {
+        if (blocked.has(name))
+            continue;
+        const base = ancestors(schema, name).find((b) => blocked.has(b));
+        if (base)
+            blocked.set(name, `base model "${base}" cannot be synced: ${blocked.get(base)}`);
+    }
+    const report = Object.keys(schema.models).map((model) => blocked.has(model) ? { model, readable: false, reason: blocked.get(model) } : { model, readable: true });
+    const requireReadable = (model, forModel = model) => {
+        const reason = blocked.get(model);
+        if (!reason)
+            return;
+        const subject = model === forModel ? `Model "${model}"` : `Part "${model}" of "${forModel}"`;
+        throw new AccessError('UNSUPPORTED', `${subject} cannot be synced: ${reason}`);
+    };
     return {
         report,
+        parts: (model, select) => shapeParts(schema, model, select),
         resolve(model, auth, request = {}) {
-            const info = models.get(model);
-            if (!info)
+            if (!schema.models[model])
                 throw new AccessError('NOT_FOUND', `Unknown model "${model}"`);
-            if (info.blocked || !info.policy) {
-                throw new AccessError('UNSUPPORTED', `Model "${model}" cannot be synced: ${info.blocked}`);
+            requireReadable(model);
+            const parts = shapeParts(schema, model, request.select);
+            const part = request.part === undefined ? parts[0] : parts.find((p) => p.name === request.part);
+            if (!part)
+                throw new AccessError('BAD_REQUEST', `"${model}" has no part "${request.part}" for this select`);
+            requireReadable(part.model, model);
+            if (request.where && part.kind !== 'root') {
+                throw new AccessError('BAD_REQUEST', 'where can only be used on the root part of a model');
             }
-            const fields = selectFields(info, request.select);
-            const filter = request.where ? parseWhere(schema, info, request.where) : [];
             let result;
             try {
-                result = buildWhere(compiler, info.policy, auth, filter);
+                const policy = partCondition(compiler, model, part, auth);
+                // the policy decides first: if nothing is allowed, the client filter is irrelevant
+                const empty = toWhere(policy).kind === 'none';
+                const filter = request.where ? parseWhere(schema, model, request.where) : [];
+                result = empty ? { kind: 'none' } : toWhere(and([policy, ...filter]));
             }
             catch (err) {
                 if (err instanceof UnsupportedPolicyError) {
@@ -35,120 +62,119 @@ export function createReadAccess(schema) {
                 }
                 throw err;
             }
-            if (result.kind === 'none')
+            if (result.kind === 'none' && part.kind === 'root') {
                 throw new AccessError('DENIED', `No rows of "${model}" are readable for this user`);
+            }
+            const fields = [...part.key, ...part.fields];
             return {
-                table: electricTableName(tableOf(schema, model)),
-                columns: fields.map((f) => info.columns[f]),
-                ...(result.kind === 'where' ? { where: result.where } : {}),
+                table: electricTableName(tableOf(schema, part.model)),
+                columns: fields.map((f) => columnOf(requireField(schema, part.model, f))),
+                // a joined part without readable rows is an empty shape, not an error: its fields are just missing
+                ...(result.kind === 'where' ? { where: result.where } : result.kind === 'none' ? { where: 'false' } : {}),
                 params: result.kind === 'where' ? result.params : [],
             };
         },
     };
 }
-function analyze(compiler, name) {
+/** The condition on a part's table: the policy of that table's model, plus what makes the part specific. */
+function partCondition(compiler, model, part, auth) {
+    const schema = compiler.schema;
+    const conditions = [modelCondition(compiler, part.model, auth)];
+    if (part.kind === 'field')
+        conditions.push(fieldCondition(compiler, part.model, part.fields[0], auth));
+    // a base table also holds rows of other sub models: keep those of this model
+    const chain = [model, ...ancestors(schema, model)];
+    const level = chain.indexOf(part.model);
+    if (level > 0) {
+        const { column, value } = discriminator(schema, part.model, chain[level - 1]);
+        conditions.push({ k: 'cmp', col: column, op: '==', value });
+    }
+    return and(conditions);
+}
+function whyBlocked(compiler, name) {
     const schema = compiler.schema;
     const def = schema.models[name];
-    const columns = {};
-    const readable = new Set();
-    const fieldPolicyFields = [];
-    const omitted = [];
-    for (const field of Object.values(def.fields)) {
-        if (!isColumnField(field))
-            continue;
-        columns[field.name] = columnOf(field);
-        if (field.omit)
-            omitted.push(field.name);
-        else if (hasFieldReadPolicy(field))
-            fieldPolicyFields.push(field.name);
-        else
-            readable.add(field.name);
-    }
-    const info = {
-        name,
-        columns,
-        readable,
-        idFields: [...def.idFields],
-        fields: def.fields,
-        fieldPolicyFields,
-        omitted,
-    };
     const blocker = modelBlocker(schema, name);
     if (blocker)
-        return { ...info, blocked: blocker };
-    const hiddenId = info.idFields.find((id) => !readable.has(id));
-    if (hiddenId) {
-        return { ...info, blocked: `id field "${hiddenId}" is hidden (@omit or field policy), but Electric needs the primary key` };
-    }
+        return blocker;
+    const hiddenId = def.idFields.find((id) => {
+        const field = def.fields[id];
+        return field.omit || hasFieldReadPolicy(field);
+    });
+    if (hiddenId)
+        return `id field "${hiddenId}" is hidden (@omit or field policy), but Electric needs the primary key`;
     try {
-        return { ...info, policy: compiler.policy(name, 'read') };
+        compiler.policy(name, 'read');
+        for (const field of Object.values(def.fields)) {
+            if (isColumnField(field) && !field.omit && hasFieldReadPolicy(field))
+                compiler.fieldPolicy(name, field.name);
+        }
     }
     catch (err) {
         if (err instanceof UnsupportedPolicyError)
-            return { ...info, blocked: err.message };
+            return err.message;
         throw err;
     }
+    return undefined;
 }
-function selectFields(info, select) {
-    if (!select) {
-        if (info.fieldPolicyFields.length > 0) {
-            throw new AccessError('BAD_REQUEST', `"${info.name}" has field-level read policies on ${list(info.fieldPolicyFields)}, which are not supported yet. ` +
-                `Pass an explicit select without them.`);
-        }
-        return [...info.readable];
-    }
-    const bad = select.filter((f) => !info.readable.has(f));
-    if (bad.length > 0)
-        throw new AccessError('BAD_REQUEST', `Cannot select ${list(bad)} on "${info.name}": ${reasons(info, bad)}`);
-    const all = new Set([...info.idFields, ...select]);
-    // keep schema order for stable shapes
-    return Object.keys(info.columns).filter((f) => all.has(f));
-}
-function parseWhere(schema, info, where) {
+function parseWhere(schema, model, where) {
     if (typeof where !== 'object' || where === null || Array.isArray(where)) {
         throw new AccessError('BAD_REQUEST', 'where must be an object');
     }
+    const fields = requireFields(schema, model);
     const out = [];
     for (const [field, raw] of Object.entries(where)) {
-        if (!info.readable.has(field)) {
-            throw new AccessError('BAD_REQUEST', `Cannot filter on "${info.name}.${field}": ${reasons(info, [field])}`);
-        }
-        const fieldDef = info.fields[field];
+        const fieldDef = fields[field];
+        const reason = !fieldDef
+            ? 'it does not exist'
+            : fieldDef.relation
+                ? 'it is a relation'
+                : fieldDef.omit
+                    ? 'it is @omit'
+                    : hasFieldReadPolicy(fieldDef)
+                        ? 'it has a field-level read policy'
+                        : fieldDef.computed || fieldDef.type === 'Unsupported'
+                            ? 'it is not a plain column'
+                            : undefined;
+        if (!fieldDef || reason)
+            throw new AccessError('BAD_REQUEST', `Cannot filter on "${model}.${field}": ${reason}`);
         if (fieldDef.array || fieldDef.type === 'Json' || fieldDef.type === 'Bytes' || schema.typeDefs?.[fieldDef.type]) {
-            throw new AccessError('BAD_REQUEST', `Filtering on "${info.name}.${field}" (${fieldDef.type}${fieldDef.array ? '[]' : ''}) is not supported`);
+            throw new AccessError('BAD_REQUEST', `Filtering on "${model}.${field}" (${fieldDef.type}${fieldDef.array ? '[]' : ''}) is not supported`);
         }
-        const col = columnInfo(schema, info.name, field);
-        const isNull = not({ k: 'notnull', col });
+        // inherited fields live in a base table and are reached like a relation
+        const path = resolvePath(schema, model, [field]);
+        const leaf = (bound) => onColumn(path, bound);
+        const isNull = not(leaf({ k: 'notnull', col: path }));
         if (raw === null) {
             out.push(isNull);
         }
         else if (typeof raw === 'object' && !Array.isArray(raw)) {
             const keys = Object.keys(raw);
             if (keys.length === 1 && keys[0] === 'in' && Array.isArray(raw.in)) {
-                const values = raw.in.map((v) => checkValue(info.name, fieldDef, v));
-                out.push(values.length === 0 ? { k: 'const', value: false } : { k: 'in', col, values });
+                const values = raw.in.map((v) => checkValue(model, fieldDef, v));
+                out.push(values.length === 0 ? { k: 'const', value: false } : leaf({ k: 'in', col: path, values }));
             }
             else if (keys.length === 1 && keys[0] === 'equals') {
                 const v = raw.equals;
-                out.push(v === null ? isNull : { k: 'cmp', col, op: '==', value: checkValue(info.name, fieldDef, v) });
+                out.push(v === null ? isNull : leaf({ k: 'cmp', col: path, op: '==', value: checkValue(model, fieldDef, v) }));
             }
             else {
-                throw new AccessError('BAD_REQUEST', `Unsupported filter on "${info.name}.${field}": only a value, null, { equals } or { in: [...] }`);
+                throw new AccessError('BAD_REQUEST', `Unsupported filter on "${model}.${field}": only a value, null, { equals } or { in: [...] }`);
             }
         }
         else {
-            out.push({ k: 'cmp', col, op: '==', value: checkValue(info.name, fieldDef, raw) });
+            out.push(leaf({ k: 'cmp', col: path, op: '==', value: checkValue(model, fieldDef, raw) }));
         }
     }
     return [and(out)];
+}
+function requireFields(schema, model) {
+    return schema.models[model].fields;
 }
 function checkValue(model, field, value) {
     const fail = () => {
         throw new AccessError('BAD_REQUEST', `Invalid value for "${model}.${field.name}" (${field.type}): ${JSON.stringify(value)}`);
     };
-    if (field.array || field.type === 'Json' || field.type === 'Bytes') {
-        throw new AccessError('BAD_REQUEST', `Filtering on "${model}.${field.name}" (${field.type}${field.array ? '[]' : ''}) is not supported`);
-    }
     switch (field.type) {
         case 'Int':
         case 'Float':
@@ -176,23 +202,5 @@ function checkValue(model, field, value) {
                 fail();
             return value;
     }
-}
-function reasons(info, fields) {
-    return fields
-        .map((f) => {
-        if (info.omitted.includes(f))
-            return `"${f}" is @omit`;
-        if (info.fieldPolicyFields.includes(f))
-            return `"${f}" has a field-level read policy (not supported yet)`;
-        if (info.fields[f]?.relation)
-            return `"${f}" is a relation`;
-        if (info.fields[f])
-            return `"${f}" is not a plain column`;
-        return `"${f}" does not exist`;
-    })
-        .join(', ');
-}
-function list(items) {
-    return items.map((i) => `"${i}"`).join(', ');
 }
 //# sourceMappingURL=read-access.js.map

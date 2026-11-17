@@ -45,33 +45,66 @@ export class PolicyCompiler {
         }
     }
     compile(model, operation) {
+        return this.compileRules(model, operation, rulesFor(this.schema, model, operation));
+    }
+    /**
+     * The read rules on one field (`@allow('read', ..)` / `@deny('read', ..)`).
+     * Without an `@allow`, a field is readable unless a `@deny` matches.
+     */
+    fieldPolicy(model, field) {
+        const key = `${model}.${field}:field`;
+        const cached = this.cache.get(key);
+        if (cached instanceof UnsupportedPolicyError)
+            throw cached;
+        if (cached)
+            return cached;
+        try {
+            const policy = this.compileRules(model, 'read', fieldRulesFor(this.schema, model, field));
+            this.cache.set(key, policy);
+            return policy;
+        }
+        catch (err) {
+            if (err instanceof UnsupportedPolicyError)
+                this.cache.set(key, err);
+            throw err;
+        }
+    }
+    compileRules(model, operation, rules) {
         const allows = [];
         const denies = [];
-        for (const rule of rulesFor(this.schema, model, operation)) {
+        for (const rule of rules) {
             const ctx = new Ctx(this, model, model, operation, 'row', 0, new Map());
             (rule.kind === 'allow' ? allows : denies).push(ctx.cond(rule.condition));
         }
         return { allows, denies };
     }
 }
+function readRule(attr, allowName, operation, where) {
+    const ops = attr.args?.[0]?.value;
+    const condition = attr.args?.[1]?.value;
+    if (!ops || ops.kind !== 'literal' || typeof ops.value !== 'string' || !condition) {
+        throw new UnsupportedPolicyError(`cannot read ${attr.name} on ${where}`);
+    }
+    const list = ops.value.split(',').map((s) => s.trim());
+    if (!list.includes(operation) && !list.includes('all'))
+        return undefined;
+    return { kind: attr.name === allowName ? 'allow' : 'deny', condition };
+}
+/** Field-level `@allow` / `@deny` rules for reading `model.field`. */
+export function fieldRulesFor(schema, model, field) {
+    const attrs = requireField(schema, model, field).attributes ?? [];
+    return attrs
+        .filter((attr) => attr.name === '@allow' || attr.name === '@deny')
+        .map((attr) => readRule(attr, '@allow', 'read', `field "${model}.${field}"`))
+        .filter((rule) => !!rule);
+}
 /** Model-level `@@allow` / `@@deny` rules that apply to `operation`. */
 export function rulesFor(schema, model, operation) {
     const attrs = requireModel(schema, model).attributes ?? [];
-    const rules = [];
-    for (const attr of attrs) {
-        if (attr.name !== '@@allow' && attr.name !== '@@deny')
-            continue;
-        const ops = attr.args?.[0]?.value;
-        const condition = attr.args?.[1]?.value;
-        if (!ops || ops.kind !== 'literal' || typeof ops.value !== 'string' || !condition) {
-            throw new UnsupportedPolicyError(`cannot read ${attr.name} on model "${model}"`);
-        }
-        const list = ops.value.split(',').map((s) => s.trim());
-        if (list.includes(operation) || list.includes('all')) {
-            rules.push({ kind: attr.name === '@@allow' ? 'allow' : 'deny', condition });
-        }
-    }
-    return rules;
+    return attrs
+        .filter((attr) => attr.name === '@@allow' || attr.name === '@@deny')
+        .map((attr) => readRule(attr, '@@allow', operation, `model "${model}"`))
+        .filter((rule) => !!rule);
 }
 class Ctx {
     compiler;

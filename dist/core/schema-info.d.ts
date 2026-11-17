@@ -66,6 +66,23 @@ export declare function columnInfo(schema: SchemaDef, model: string, field: stri
  */
 export declare function resolveRelation(schema: SchemaDef, model: string, field: string): Hop[];
 /**
+ * From a polymorphic sub model's table to the table of one of its base models.
+ * Both hold the same id, and the base row always exists.
+ */
+export declare function baseHop(schema: SchemaDef, model: string, base: string): Hop;
+/** The base models of `model`, nearest first. */
+export declare function ancestors(schema: SchemaDef, model: string): string[];
+/** Direct and indirect sub models of `model`, each with its direct base. */
+export declare function descendants(schema: SchemaDef, model: string): {
+    model: string;
+    base: string;
+}[];
+/** The discriminator column of a delegate model and the value that marks rows of `sub`. */
+export declare function discriminator(schema: SchemaDef, base: string, sub: string): {
+    column: Column;
+    value: string;
+};
+/**
  * Resolves `a.b.c` starting at `model` into to-one hops and a final column.
  * A path that ends in a relation means that relation's id, as in ZenStack.
  */

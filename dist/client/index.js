@@ -1,4 +1,5 @@
 import { columnMap } from '../core/columns.js';
+import { mergeParts, shapeParts, withEmptyLists } from '../core/parts.js';
 /**
  * Builds Electric shape options from the ZenStack schema. Rows arrive with
  * field names (not `@map` column names) and parsed values (`Date`, `bigint`,
@@ -8,30 +9,51 @@ export function createElectricClient(schema, options = {}) {
     const url = absolute(options.url ?? '/api/electric');
     return {
         shapeOptions(model, args = {}) {
-            const params = { model };
-            if (args.select) {
-                const fields = Object.entries(args.select)
+            const select = args.select
+                ? Object.entries(args.select)
                     .filter(([, on]) => on)
-                    .map(([field]) => field);
-                params.select = fields.join(',');
-            }
-            if (args.where && Object.keys(args.where).length > 0)
-                params.filter = JSON.stringify(args.where, bigintJson);
-            const mapping = columnMap(schema, model);
-            const reverse = Object.fromEntries(Object.entries(mapping).map(([column, field]) => [field, column]));
-            return {
-                url,
-                params,
-                columnMapper: {
-                    decode: (column) => mapping[column] ?? column,
-                    encode: (field) => reverse[field] ?? field,
-                },
-                parser: dateParsers,
-                ...(options.headers ? { headers: options.headers } : {}),
-                ...(options.fetchClient ? { fetchClient: options.fetchClient } : {}),
-            };
+                    .map(([field]) => field)
+                : undefined;
+            const filter = args.where && Object.keys(args.where).length > 0 ? JSON.stringify(args.where, bigintJson) : undefined;
+            const parts = shapeParts(schema, model, select).map((part, index) => {
+                const mapping = columnMap(schema, part.model);
+                const reverse = Object.fromEntries(Object.entries(mapping).map(([column, field]) => [field, column]));
+                return {
+                    ...part,
+                    options: {
+                        url,
+                        params: {
+                            model,
+                            // the root part is the default, so plain models keep the plain URL
+                            ...(index === 0 ? {} : { part: part.name }),
+                            ...(select ? { select: select.join(',') } : {}),
+                            ...(index === 0 && filter ? { filter } : {}),
+                        },
+                        columnMapper: {
+                            decode: (column) => mapping[column] ?? column,
+                            encode: (field) => reverse[field] ?? field,
+                        },
+                        parser: dateParsers,
+                        transformer: (row) => withEmptyLists(part, row),
+                        ...(options.headers ? { headers: options.headers } : {}),
+                        ...(options.fetchClient ? { fetchClient: options.fetchClient } : {}),
+                    },
+                };
+            });
+            return parts;
         },
     };
+}
+/**
+ * Joins the rows of all parts of a model on the id.
+ * `rows[i]` are the current rows of `parts[i]`.
+ *
+ * - Inherited and protected fields are `null` where the user may not read them.
+ * - Fields of a sub model are left out on rows that are not of that sub model,
+ *   or that the user may not read as one.
+ */
+export function mergeShapeRows(parts, rows) {
+    return mergeParts(parts, rows);
 }
 function absolute(url) {
     try {
