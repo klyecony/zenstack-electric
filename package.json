@@ -5,12 +5,16 @@
   "devDependencies": {
     "@electric-sql/client": "^1.5.28",
     "@electric-sql/pglite": "^0.5.16",
+    "@tanstack/db": "^1.0.0-rc.1.5",
+    "@tanstack/electric-db-collection": "^1.0.0-rc.1.5",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "@zenstackhq/cli": "^3.10.2",
     "@zenstackhq/orm": "^3.10.2",
     "@zenstackhq/plugin-policy": "^3.10.2",
     "@zenstackhq/schema": "^3.10.2",
     "kysely-pglite-dialect": "^1.4.0",
+    "pg": "^8.23.1",
     "typescript": "^5.9.3",
     "vitest": "^5.1.0"
   },
@@ -42,7 +46,12 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate": "zen generate --schema test/fixtures/schema.zmodel --output test/fixtures/generated"
+    "generate": "zen generate --schema test/fixtures/schema.zmodel --output test/fixtures/generated && zen generate --schema test/fixtures/unsupported.zmodel --output test/fixtures/generated-unsupported",
+    "electric:up": "docker compose up -d --wait",
+    "electric:down": "docker compose down",
+    "electric:probe": "node test/electric/probe.mjs",
+    "test:electric": "vitest run --config vitest.electric.config.ts",
+    "test:mutations": "node test/mutations.mjs"
   },
   "peerDependencies": {
     "@zenstackhq/schema": "^3.0.0"

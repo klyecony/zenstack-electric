@@ -16,6 +16,9 @@ model User {
   phone    String?   @allow('read', auth().id == id)
   projects Project[]
   docs     Doc[]
+  // only used as shape of auth(): collections for predicates on auth()
+  labels      String[]
+  memberships Member[]
 
   @@allow('read', auth().teamId == teamId)
   @@allow('all', auth().id == id)
@@ -102,4 +105,174 @@ model FolderItem {
 
 model Locked {
   id String @id
+}
+
+enum Visibility {
+  PRIVATE
+  TEAM
+  PUBLIC
+}
+
+model Note {
+  id         String     @id
+  ownerId    String
+  teamId     String
+  visibility Visibility @default(PRIVATE)
+
+  @@allow('read', visibility == PUBLIC)
+  @@allow('read', visibility in [TEAM, PUBLIC] && auth().teamId == teamId)
+  @@allow('read', auth().role == 'admin' && visibility != PRIVATE)
+  @@allow('all', auth().id == ownerId)
+}
+
+// ---------------------------------------------------------------------------
+// collection predicates, check(), comparisons with the outer row
+
+model Org {
+  id      String   @id
+  ownerId String?
+  plan    String   @default('free')
+  members Member[]
+  docs    OrgDoc[]
+
+  // some
+  @@allow('read', members?[userId == auth().id])
+  // none
+  @@allow('read', members^[role == 'admin'] && plan == 'open')
+  // all
+  @@allow('read', members![role == 'admin'] && plan == 'strict')
+  // all, on a nullable field: a member without a note is not a violation
+  @@allow('read', members![note == 'ok'] && plan == 'noted')
+  // some, compared with the outer row
+  @@allow('read', members?[userId == this.ownerId && role == 'admin'] && plan == 'owned')
+  // none, compared with the outer row: the owner is not a member (also true without an owner)
+  @@allow('read', members^[userId == this.ownerId] && plan == 'lonely')
+  // with a binding
+  @@deny('read', members?[m, m.role == 'banned' && m.userId == auth().id])
+  @@allow('update', ownerId == auth().id)
+}
+
+model Member {
+  id     String @id
+  orgId  String
+  org    Org    @relation(fields: [orgId], references: [id])
+  userId String
+  user   User   @relation(fields: [userId], references: [id])
+  role   String @default('member')
+  note   String?
+
+  @@allow('read', check(org))
+  @@allow('read', check(org, 'update') && role == 'member')
+  @@deny('read', role == 'hidden')
+}
+
+model OrgDoc {
+  id       String   @id
+  orgId    String?
+  org      Org?     @relation(fields: [orgId], references: [id])
+  authorId String?
+  title    String
+  kind     String   @default('note')
+  tags     String[]
+  editors  String[]
+
+  // to-one, then to-many
+  @@allow('read', org.members?[userId == auth().id && role == 'admin'])
+  @@allow('read', org.members![role != 'member'] && kind == 'open')
+  // a field against a field one relation away
+  @@allow('read', authorId == org.ownerId)
+  @@deny('read', authorId != org.ownerId && kind == 'private')
+  // functions
+  @@allow('read', startsWith(title, 'pub'))
+  @@allow('read', contains(title, auth().name, true) && kind == 'named')
+  @@allow('read', contains(org.plan, 'pe') && kind == 'plan')
+  @@deny('read', endsWith(title, '!'))
+  @@allow('read', has(tags, 'public'))
+  @@allow('read', hasSome(tags, ['a', 'b']) && !hasEvery(tags, ['a', 'b']))
+  @@allow('read', hasSome(tags, auth().labels) && kind == 'labels')
+  @@allow('read', !isEmpty(tags) && kind == 'tagged')
+  @@allow('read', isEmpty(tags) && kind == 'untagged')
+  @@allow('read', auth().id in editors)
+  @@allow('read', kind in auth().labels)
+}
+
+// ---------------------------------------------------------------------------
+// implicit many-to-many
+
+model Post {
+  id       String @id
+  authorId String
+  tags     Tag[]
+
+  @@allow('read', tags?[name == 'public'])
+  @@allow('read', tags^[name == 'secret'] && authorId == auth().id)
+}
+
+model Tag {
+  id    String @id
+  name  String
+  posts Post[]
+
+  @@allow('read', posts?[authorId == auth().id])
+  @@allow('read', posts![authorId == auth().id] && name == 'mine')
+  // nested: tags that share a post with a secret tag, for admins
+  @@allow('read', posts?[tags?[name == 'secret']] && auth().role == 'admin')
+}
+
+// ---------------------------------------------------------------------------
+// collection predicates on auth()
+
+model Space {
+  id    String @id
+  orgId String
+  level Int    @default(0)
+
+  // refers to the row: one comparison per membership
+  @@allow('read', auth().memberships?[orgId == this.orgId])
+  @@allow('read', auth().memberships?[m, m.orgId == this.orgId && m.role in ['admin', 'owner']] && level > 5)
+  // does not refer to the row: evaluated like ZenStack does, in JavaScript
+  @@allow('read', auth().memberships?[role == 'admin'] && level < 3)
+  @@deny('read', auth().memberships![role == 'banned'])
+  @@allow('read', auth().memberships^[role == 'member'] && currentModel() == 'Space' && currentOperation() == 'read' && level == 4)
+  @@allow('read', auth().memberships?[!(role == 'member')] && level == 6)
+  // without memberships the predicate is NULL, and so is its negation
+  @@allow('read', !(auth().memberships?[role == 'admin']) && level == 7)
+  // all, referring to the row
+  @@allow('read', auth().memberships![note != this.orgId] && level == 8)
+}
+
+// ---------------------------------------------------------------------------
+// compound keys
+
+model Region {
+  country   String
+  code      String
+  managerId String
+  shops     Shop[]
+
+  @@id([country, code])
+  @@allow('read', managerId == auth().id)
+  @@allow('read', shops?[name == 'open'])
+  @@allow('read', shops^[name == 'closed'] && auth().role == 'admin')
+}
+
+model Shop {
+  id         String  @id
+  country    String?
+  regionCode String?
+  region     Region? @relation(fields: [country, regionCode], references: [country, code])
+  name       String
+
+  @@allow('read', region.managerId == auth().id)
+  @@allow('read', region == null && name == 'free')
+}
+
+// ---------------------------------------------------------------------------
+// stays unsupported
+
+model Timed {
+  id        String   @id
+  expiresAt DateTime
+
+  @@allow('read', expiresAt > now())
 }

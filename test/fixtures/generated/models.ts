@@ -5,7 +5,7 @@
 
 /* eslint-disable */
 
-import { type SchemaType as $Schema } from "./schema.js";
+import { schema as $schema, type SchemaType as $Schema } from "./schema.js";
 import type { ModelResult as $ModelResult } from "@zenstackhq/orm";
 export type User = $ModelResult<$Schema, "User">;
 export type Project = $ModelResult<$Schema, "Project">;
@@ -17,3 +17,15 @@ export type TeamLead = $ModelResult<$Schema, "TeamLead">;
 export type Folder = $ModelResult<$Schema, "Folder">;
 export type FolderItem = $ModelResult<$Schema, "FolderItem">;
 export type Locked = $ModelResult<$Schema, "Locked">;
+export type Note = $ModelResult<$Schema, "Note">;
+export type Org = $ModelResult<$Schema, "Org">;
+export type Member = $ModelResult<$Schema, "Member">;
+export type OrgDoc = $ModelResult<$Schema, "OrgDoc">;
+export type Post = $ModelResult<$Schema, "Post">;
+export type Tag = $ModelResult<$Schema, "Tag">;
+export type Space = $ModelResult<$Schema, "Space">;
+export type Region = $ModelResult<$Schema, "Region">;
+export type Shop = $ModelResult<$Schema, "Shop">;
+export type Timed = $ModelResult<$Schema, "Timed">;
+export const Visibility = $schema.enums.Visibility.values;
+export type Visibility = (typeof Visibility)[keyof typeof Visibility];

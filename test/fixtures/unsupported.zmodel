@@ -1,0 +1,159 @@
+// Every model here uses something the compiler must refuse, with a reason.
+// Nothing in this schema is ever pushed to a database.
+
+datasource db {
+  provider = 'postgresql'
+}
+
+plugin policy {
+  provider = '@zenstackhq/plugin-policy'
+}
+
+model User {
+  id   String @id
+  name String
+
+  @@allow('all', auth().id == id)
+}
+
+// a shape cannot change as time passes
+model Timed {
+  id        String   @id
+  expiresAt DateTime
+
+  @@allow('read', expiresAt > now())
+}
+
+model Box {
+  id      String @id
+  ownerId String
+  limit   Int
+  code    String
+  items   Item[]
+
+  // the outer row in a comparison other than ==
+  @@allow('read', items?[size > this.limit])
+}
+
+model BoxOr {
+  id      String   @id
+  ownerId String
+  items   ItemB[]
+
+  // the outer row under ||
+  @@allow('read', items?[name == 'x' || ownerId == this.ownerId])
+}
+
+model BoxAll {
+  id      String  @id
+  ownerId String
+  items   ItemC[]
+
+  // the outer row in an "all" predicate
+  @@allow('read', items![ownerId == this.ownerId])
+}
+
+model BoxNested {
+  id    String  @id
+  code  String
+  items ItemD[]
+
+  // the outer row from a nested predicate
+  @@allow('read', items?[parts?[code == this.code]])
+}
+
+model Item {
+  id    String @id
+  boxId String
+  box   Box    @relation(fields: [boxId], references: [id])
+  size  Int
+
+  @@allow('read', true)
+}
+
+model ItemB {
+  id      String @id
+  boxId   String
+  box     BoxOr  @relation(fields: [boxId], references: [id])
+  name    String
+  ownerId String
+
+  @@allow('read', true)
+}
+
+model ItemC {
+  id      String @id
+  boxId   String
+  box     BoxAll @relation(fields: [boxId], references: [id])
+  ownerId String
+
+  @@allow('read', true)
+}
+
+model ItemD {
+  id    String    @id
+  boxId String
+  box   BoxNested @relation(fields: [boxId], references: [id])
+  parts Part[]
+
+  @@allow('read', true)
+}
+
+model Part {
+  id     String @id
+  itemId String
+  item   ItemD  @relation(fields: [itemId], references: [id])
+  code   String
+
+  @@allow('read', true)
+}
+
+// two fields compared across more than one relation
+model Leaf {
+  id       String @id
+  ownerId  String
+  branchId String
+  branch   Branch @relation(fields: [branchId], references: [id])
+
+  @@allow('read', ownerId == branch.tree.ownerId)
+}
+
+model Branch {
+  id     String @id
+  treeId String
+  tree   Tree   @relation(fields: [treeId], references: [id])
+  leaves Leaf[]
+
+  @@allow('read', true)
+}
+
+model Tree {
+  id       String   @id
+  ownerId  String
+  branches Branch[]
+
+  @@allow('read', true)
+}
+
+// the search value of contains() is a field
+model Phrase {
+  id     String @id
+  text   String
+  needle String
+
+  @@allow('read', contains(text, needle))
+}
+
+// polymorphic models
+model Asset {
+  id      String  @id
+  ownerId String
+  type    String
+
+  @@delegate(type)
+  @@allow('read', auth().id == ownerId)
+}
+
+model Video extends Asset {
+  url String
+}

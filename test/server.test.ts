@@ -90,7 +90,7 @@ describe('electricHandler', () => {
     const anon = setup(null)
     expect((await anon.handler(get('model=Project'))).status).toBe(403)
     expect((await anon.handler(get('model=Nope'))).status).toBe(404)
-    expect((await anon.handler(get('model=Folder'))).status).toBe(403)
+    expect((await anon.handler(get('model=Timed'))).status).toBe(403)
     expect((await anon.handler(get('model=Task&select=secret'))).status).toBe(400)
     expect((await anon.handler(get('model=Task&filter=%7B'))).status).toBe(400)
     expect((await anon.handler(get(''))).status).toBe(400)
@@ -100,6 +100,6 @@ describe('electricHandler', () => {
   test('reports unreadable models once at startup', () => {
     const { warn } = setup()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0]![0]).toEqual([expect.objectContaining({ model: 'Folder', readable: false })])
+    expect(warn.mock.calls[0]![0]).toEqual([expect.objectContaining({ model: 'Timed', readable: false })])
   })
 })

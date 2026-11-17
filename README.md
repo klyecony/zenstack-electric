@@ -99,6 +99,15 @@ export const taskCollection = createCollection(
 )
 ```
 
+### Rows that leave a shape
+
+When a policy goes through a relation (`auth().id == project.ownerId`), a row can lose its place in a shape without being touched itself, for example when the project changes its owner. Electric reports this as a `move-out` event with a tag pattern rather than as a `delete` for each row, and the client has to remove the matching rows.
+
+- **TanStack DB's Electric collection handles this.** Rows disappear live.
+- **Electric's own `Shape` class ignores `move-out` events.** Such rows stay in `shape.rows` until the stream is restarted. If you use `ShapeStream` directly with relation-based policies, handle messages with `headers.event === 'move-out'` yourself.
+
+Rows that enter a shape arrive as normal inserts in both cases. Policies that only use the row's own columns are not affected.
+
 ## What gets synced
 
 | | Comes from |
@@ -116,21 +125,37 @@ A model without any read rule is denied, just as in ZenStack.
 - field comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) with literals, `null` and other fields of the same model
 - to-one relations at any depth (`project.owner.teamId == auth().teamId`), which become `IN (SELECT …)` subqueries
 - boolean fields as conditions (`published`, `!archived`)
-- `field in ['a', 'b']`
+- `field in ['a', 'b']`, `field in auth().list`, `auth().id in listField`
+- enum fields with `==`, `!=` and `in` (compared as text, because Electric can't compare enums directly)
 - `&&`, `||`, `!`
+- collection predicates on relations: `members?[…]` (some), `members![…]` (all), `members^[…]` (none), also nested, behind to-one relations (`org.members?[…]`), with bindings (`members?[m, m.role == 'admin']`) and through implicit many-to-many relations
+- collection predicates on the auth object: `auth().memberships?[orgId == this.orgId]`
+- `check(relation)` and `check(relation, 'update')`
+- `contains`, `startsWith`, `endsWith` (with the case-insensitive flag), `has`, `hasSome`, `hasEvery`, `isEmpty`, `currentModel()`, `currentOperation()`
+- compound ids and compound foreign keys
+- comparing a field with a field one relation away: `authorId == org.ownerId`
+- inside `?[…]` and `^[…]`, comparing with the row itself: `members?[userId == this.ownerId && role == 'admin']`
 
 Anything that only depends on `auth()` is evaluated per request and folded away, so `@@deny('all', auth() == null)` costs nothing for signed-in users.
 
-### Not supported yet
+`isEmpty(list)` behaves as it does in ZenStack on Postgres, where it never becomes true for an empty list (it compares `array_length(list, 1)`, which is NULL then). `!isEmpty(list)` works as expected.
 
-These make the model unavailable for syncing, with a reason at startup:
+### Not supported
 
-- collection predicates on to-many relations (`posts?[…]`, `![…]`, `^[…]`)
-- `check()` and functions such as `contains`, `startsWith`, `now()`
-- polymorphic models (`@@delegate`), views, compound foreign keys
-- field-level read policies (`@allow('read', …)` on a field): such fields can't be selected, and a shape on that model needs an explicit `select` without them
+These make the model unavailable for syncing, with a reason at startup.
 
-One case is only refused per request. When a condition must match rows whose related row is missing, through a relation whose foreign key sits on the other side (e.g. `lead.userId == auth().id` for an anonymous user), that request gets a 403.
+Electric cannot express them:
+
+- **`now()`**: a shape is fixed when it is created, so a rule like `expiresAt > now()` could never remove a row as time passes. Mark expired rows from a job instead, and let the policy check that mark.
+- **Comparing with the row itself inside a collection predicate, other than as `field == this.x` joined with `&&`**: for example `items?[size > this.limit]`, `items?[a == 1 || ownerId == this.ownerId]`, the same inside `![…]`, or from a nested predicate. This would need correlated subqueries.
+- **Comparing two fields more than one relation apart** (`ownerId == branch.tree.ownerId`), or with `<`, `>` across a relation.
+- **A field as the search value** of `contains`, `startsWith`, `endsWith`.
+- **Computed fields** in policies, and **views**.
+
+Not built yet:
+
+- **Polymorphic models** (`@@delegate`).
+- **Field-level read policies** (`@allow('read', …)` on a field): such fields can't be selected, and a shape on that model needs an explicit `select` without them.
 
 ## Writing and optimistic updates
 
@@ -165,7 +190,9 @@ electricCollectionOptions({
 - **Sign-out:** synced rows stay in memory (or IndexedDB, if you persist them). Clear your collections or reload the page when the user changes.
 - **`ELECTRIC_DB_POOL_SIZE`:** the default is 20 connections, which is more than many small managed Postgres plans allow.
 - **`ELECTRIC_REPLICATION_STREAM_ID`:** use a unique one per project. Replication slots are shared across the whole Postgres cluster.
-- **Subqueries:** relation-based policies become `IN (SELECT …)` subqueries in the shape filter. Electric 1.8 accepts these without a feature flag.
+- **Subqueries:** relation-based policies become `IN (SELECT …)` subqueries in the shape filter. This is tested against Electric 1.8.1, which needs no feature flag for them.
+- **Electric version:** the generated filters work around two bugs found in Electric 1.8.1 (the column order of multi-column `IN (SELECT …)`, and `'{}'` literals next to a subquery). `npm run electric:probe` in this repo shows what a given Electric version accepts.
+- **Implicit many-to-many relations:** policies read the join table (`_AToB`), so it has to exist under the name ZenStack and Prisma give it.
 
 ## Core API
 
@@ -180,6 +207,23 @@ access.resolve('Task', { id: 'u1' }, { select: ['title'] })
 // { table: 'tasks', columns: ['id', 'title'],
 //   where: '"project_id" IN (SELECT "id" FROM "Project" WHERE "ownerId" = $1)', params: ['u1'] }
 ```
+
+## Development
+
+```sh
+npm test                 # unit tests, and filters compared with ZenStack on PGlite (no Docker)
+npm run electric:up      # Postgres and Electric in Docker (ports 54329 and 30019)
+npm run test:electric    # shapes through the handler and a real Electric, compared with ZenStack; live moves
+npm run electric:probe   # which `where` forms this Electric version accepts
+npm run electric:down
+npm run test:mutations   # plants bugs in the compiler and checks that the comparison with ZenStack catches each one
+```
+
+Every policy construct has a model in `test/fixtures/schema.zmodel`. Both test suites compare the rows of each model, for six users, with what ZenStack's `findMany` returns. When you add a construct, add a rule and data for it there, and a planted bug in `test/mutations.mjs` that only that data can catch.
+
+The test database lives in memory. After changing `test/fixtures/schema.zmodel`, run `npm run generate` and restart the stack with `electric:down` and `electric:up`.
+
+`dist` is committed, so run `npm run build` before pushing.
 
 ## License
 

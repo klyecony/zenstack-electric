@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { AccessError, columnMap, createReadAccess } from '../src/index.js'
 import { schema } from './fixtures/generated/schema.js'
+import { schema as unsupported } from './fixtures/generated-unsupported/schema.js'
 
 const access = createReadAccess(schema)
 const u1 = { id: 'u1', teamId: 't1', role: 'member' }
@@ -17,9 +18,37 @@ function code(fn: () => unknown): string | undefined {
 
 describe('report', () => {
   test('lists models that cannot be synced, with a reason', () => {
-    const folder = access.report.find((r) => r.model === 'Folder')
-    expect(folder).toEqual({ model: 'Folder', readable: false, reason: expect.stringContaining('collection predicates') })
+    const timed = access.report.find((r) => r.model === 'Timed')
+    expect(timed).toEqual({ model: 'Timed', readable: false, reason: expect.stringContaining('now()') })
     expect(access.report.find((r) => r.model === 'Task')).toEqual({ model: 'Task', readable: true })
+    // everything else in the fixture schema is supported
+    expect(access.report.filter((r) => !r.readable).map((r) => r.model)).toEqual(['Timed'])
+  })
+})
+
+describe('what cannot be translated is refused with a reason', () => {
+  const report = createReadAccess(unsupported).report
+  const reason = (model: string) => {
+    const entry = report.find((r) => r.model === model)
+    return entry && !entry.readable ? entry.reason : 'READABLE'
+  }
+
+  test.each([
+    ['Timed', 'now()'],
+    ['Box', 'outer row'],
+    ['BoxOr', 'outer row'],
+    ['BoxAll', 'outer row'],
+    ['BoxNested', 'outer row'],
+    ['Leaf', 'across relations'],
+    ['Phrase', 'must be a literal or come from auth()'],
+    ['Asset', 'polymorphic'],
+    ['Video', 'polymorphic'],
+  ])('%s: %s', (model, text) => {
+    expect(reason(model)).toContain(text)
+  })
+
+  test('the models around them stay readable', () => {
+    for (const model of ['User', 'Item', 'Branch', 'Tree']) expect(reason(model)).toBe('READABLE')
   })
 })
 
@@ -82,10 +111,46 @@ describe('row filters', () => {
   })
 
   test('unsupported policies are refused, not guessed', () => {
-    expect(code(() => access.resolve('Folder', u1))).toBe('UNSUPPORTED')
-    // Team.lead is held by TeamLead; anonymous users would need "teams without a lead"
-    expect(code(() => access.resolve('Team', null))).toBe('UNSUPPORTED')
+    expect(code(() => access.resolve('Timed', u1))).toBe('UNSUPPORTED')
+  })
+
+  test('a relation held by the other side', () => {
     expect(access.resolve('Team', u1).where).toBe('"id" IN (SELECT "teamId" FROM "TeamLead" WHERE "userId" = $1)')
+    // anonymous: `lead.userId == null` is also true for teams without a lead
+    expect(access.resolve('Team', null).where).toBe('NOT ("id" IN (SELECT "teamId" FROM "TeamLead"))')
+  })
+
+  test('collection predicates', () => {
+    expect(access.resolve('Folder', u1).where).toBe('"id" IN (SELECT "folderId" FROM "FolderItem" WHERE "name" = $1)')
+    // none: NOT around the subquery
+    expect(access.resolve('Post', { id: 'u1' }).where).toContain(
+      'NOT ("id" IN (SELECT "A" FROM "_PostToTag" WHERE "B" IN (SELECT "id" FROM "Tag" WHERE "name" = $2)))',
+    )
+    // compared with the outer row: an extra column in the IN
+    expect(access.resolve('Org', u1).where).toContain('("id", "ownerId") IN (SELECT "orgId", "userId" FROM "Member" WHERE "role" = ')
+  })
+
+  test('compound keys are written in the order of the selected columns', () => {
+    // Electric 1.8 orders the selected columns by name; "code" sorts before "country"
+    expect(access.resolve('Shop', u1).where).toContain('("regionCode", "country") IN (SELECT "code", "country" FROM "Region" WHERE "managerId" = $1)')
+  })
+
+  test('collection predicates on auth() are evaluated against the auth object', () => {
+    const member = { id: 'u1', memberships: [{ orgId: 'o1', role: 'member' }, { orgId: 'o2', role: 'member' }] }
+    const shape = access.resolve('Space', member)
+    expect(shape.where).toContain('"orgId" = $1 OR "orgId" = $2')
+    expect(shape.params.slice(0, 2)).toEqual(['o1', 'o2'])
+  })
+
+  test('functions', () => {
+    const where = access.resolve('OrgDoc', { ...u1, name: '50%', labels: ['a'] }).where!
+    expect(where).toContain('"title" LIKE $')
+    expect(where).toContain('"title" ILIKE $')
+    expect(where).toContain('"tags" @> ARRAY[$')
+    expect(where).toContain('"tags" && ARRAY[$')
+    expect(where).toContain(' = ANY("editors")')
+    // wildcards in the search value are escaped
+    expect(access.resolve('OrgDoc', { ...u1, name: '50%', labels: ['a'] }).params).toContain('%50\\%%')
   })
 
   test('client filters are AND-ed and parameterized', () => {

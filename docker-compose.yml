@@ -1,0 +1,33 @@
+# Postgres + Electric for the tests in test/electric (npm run electric:up).
+# Data is kept in memory: every `up` starts from an empty database.
+name: zenstack-electric-test
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: electric
+    command: ["postgres", "-c", "wal_level=logical", "-c", "fsync=off"]
+    ports:
+      - "54329:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d electric"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  electric:
+    image: electricsql/electric:1.8.1
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/electric?sslmode=disable
+      ELECTRIC_INSECURE: "true"
+      ELECTRIC_DB_POOL_SIZE: "5"
+    ports:
+      - "30019:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy

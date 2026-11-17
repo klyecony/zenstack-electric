@@ -61,6 +61,17 @@ export class SchemaType implements SchemaDef {
                     type: "Doc",
                     array: true,
                     relation: { opposite: "owner" }
+                },
+                labels: {
+                    name: "labels",
+                    type: "String",
+                    array: true
+                },
+                memberships: {
+                    name: "memberships",
+                    type: "Member",
+                    array: true,
+                    relation: { opposite: "user" }
                 }
             },
             attributes: [
@@ -386,6 +397,425 @@ export class SchemaType implements SchemaDef {
             idFields: ["id"],
             uniqueFields: {
                 id: { type: "String" }
+            }
+        },
+        Note: {
+            name: "Note",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String"
+                },
+                teamId: {
+                    name: "teamId",
+                    type: "String"
+                },
+                visibility: {
+                    name: "visibility",
+                    type: "Visibility",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("PRIVATE") }] }] as readonly AttributeApplication[],
+                    default: "PRIVATE" as FieldDefault
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("visibility"), "==", ExpressionUtils.literal("PUBLIC")) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("visibility"), "in", ExpressionUtils.array("Visibility", [ExpressionUtils.literal("TEAM"), ExpressionUtils.literal("PUBLIC")])), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["teamId"]), "==", ExpressionUtils.field("teamId"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "==", ExpressionUtils.literal("admin")), "&&", ExpressionUtils.binary(ExpressionUtils.field("visibility"), "!=", ExpressionUtils.literal("PRIVATE"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("all") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "==", ExpressionUtils.field("ownerId")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Org: {
+            name: "Org",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                ownerId: {
+                    name: "ownerId",
+                    type: "String",
+                    optional: true
+                },
+                plan: {
+                    name: "plan",
+                    type: "String",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("free") }] }] as readonly AttributeApplication[],
+                    default: "free" as FieldDefault
+                },
+                members: {
+                    name: "members",
+                    type: "Member",
+                    array: true,
+                    relation: { opposite: "org" }
+                },
+                docs: {
+                    name: "docs",
+                    type: "OrgDoc",
+                    array: true,
+                    relation: { opposite: "org" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("members"), "?", ExpressionUtils.binary(ExpressionUtils.field("userId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("members"), "^", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("plan"), "==", ExpressionUtils.literal("open"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("members"), "!", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("plan"), "==", ExpressionUtils.literal("strict"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("members"), "!", ExpressionUtils.binary(ExpressionUtils.field("note"), "==", ExpressionUtils.literal("ok"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("plan"), "==", ExpressionUtils.literal("noted"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("members"), "?", ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("userId"), "==", ExpressionUtils.member(ExpressionUtils._this(), ["ownerId"])), "&&", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin")))), "&&", ExpressionUtils.binary(ExpressionUtils.field("plan"), "==", ExpressionUtils.literal("owned"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("members"), "^", ExpressionUtils.binary(ExpressionUtils.field("userId"), "==", ExpressionUtils.member(ExpressionUtils._this(), ["ownerId"]))), "&&", ExpressionUtils.binary(ExpressionUtils.field("plan"), "==", ExpressionUtils.literal("lonely"))) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("members"), "?", ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.binding("m"), ["role"]), "==", ExpressionUtils.literal("banned")), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.binding("m"), ["userId"]), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]))), "m") }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("update") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("ownerId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Member: {
+            name: "Member",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                orgId: {
+                    name: "orgId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "org"
+                    ] as readonly string[]
+                },
+                org: {
+                    name: "org",
+                    type: "Org",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("orgId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "members", fields: ["orgId"], references: ["id"] }
+                },
+                userId: {
+                    name: "userId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "user"
+                    ] as readonly string[]
+                },
+                user: {
+                    name: "user",
+                    type: "User",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("userId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "memberships", fields: ["userId"], references: ["id"] }
+                },
+                role: {
+                    name: "role",
+                    type: "String",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("member") }] }] as readonly AttributeApplication[],
+                    default: "member" as FieldDefault
+                },
+                note: {
+                    name: "note",
+                    type: "String",
+                    optional: true
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("check", [ExpressionUtils.field("org")]) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("check", [ExpressionUtils.field("org"), ExpressionUtils.literal("update")]), "&&", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("member"))) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("hidden")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        OrgDoc: {
+            name: "OrgDoc",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                orgId: {
+                    name: "orgId",
+                    type: "String",
+                    optional: true,
+                    foreignKeyFor: [
+                        "org"
+                    ] as readonly string[]
+                },
+                org: {
+                    name: "org",
+                    type: "Org",
+                    optional: true,
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("orgId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "docs", fields: ["orgId"], references: ["id"] }
+                },
+                authorId: {
+                    name: "authorId",
+                    type: "String",
+                    optional: true
+                },
+                title: {
+                    name: "title",
+                    type: "String"
+                },
+                kind: {
+                    name: "kind",
+                    type: "String",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal("note") }] }] as readonly AttributeApplication[],
+                    default: "note" as FieldDefault
+                },
+                tags: {
+                    name: "tags",
+                    type: "String",
+                    array: true
+                },
+                editors: {
+                    name: "editors",
+                    type: "String",
+                    array: true
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("org"), ["members"]), "?", ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("userId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])), "&&", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin")))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("org"), ["members"]), "!", ExpressionUtils.binary(ExpressionUtils.field("role"), "!=", ExpressionUtils.literal("member"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("open"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("authorId"), "==", ExpressionUtils.member(ExpressionUtils.field("org"), ["ownerId"])) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("authorId"), "!=", ExpressionUtils.member(ExpressionUtils.field("org"), ["ownerId"])), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("private"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("startsWith", [ExpressionUtils.field("title"), ExpressionUtils.literal("pub")]) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("contains", [ExpressionUtils.field("title"), ExpressionUtils.member(ExpressionUtils.call("auth"), ["name"]), ExpressionUtils.literal(true)]), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("named"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("contains", [ExpressionUtils.member(ExpressionUtils.field("org"), ["plan"]), ExpressionUtils.literal("pe")]), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("plan"))) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("endsWith", [ExpressionUtils.field("title"), ExpressionUtils.literal("!")]) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("has", [ExpressionUtils.field("tags"), ExpressionUtils.literal("public")]) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("hasSome", [ExpressionUtils.field("tags"), ExpressionUtils.array("String", [ExpressionUtils.literal("a"), ExpressionUtils.literal("b")])]), "&&", ExpressionUtils.unary("!", ExpressionUtils.call("hasEvery", [ExpressionUtils.field("tags"), ExpressionUtils.array("String", [ExpressionUtils.literal("a"), ExpressionUtils.literal("b")])]))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("hasSome", [ExpressionUtils.field("tags"), ExpressionUtils.member(ExpressionUtils.call("auth"), ["labels"])]), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("labels"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.unary("!", ExpressionUtils.call("isEmpty", [ExpressionUtils.field("tags")])), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("tagged"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("isEmpty", [ExpressionUtils.field("tags")]), "&&", ExpressionUtils.binary(ExpressionUtils.field("kind"), "==", ExpressionUtils.literal("untagged"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]), "in", ExpressionUtils.field("editors")) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("kind"), "in", ExpressionUtils.member(ExpressionUtils.call("auth"), ["labels"])) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Post: {
+            name: "Post",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                authorId: {
+                    name: "authorId",
+                    type: "String"
+                },
+                tags: {
+                    name: "tags",
+                    type: "Tag",
+                    array: true,
+                    relation: { opposite: "posts" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("tags"), "?", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("public"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("tags"), "^", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("secret"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("authorId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Tag: {
+            name: "Tag",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                name: {
+                    name: "name",
+                    type: "String"
+                },
+                posts: {
+                    name: "posts",
+                    type: "Post",
+                    array: true,
+                    relation: { opposite: "tags" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("posts"), "?", ExpressionUtils.binary(ExpressionUtils.field("authorId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("posts"), "!", ExpressionUtils.binary(ExpressionUtils.field("authorId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"]))), "&&", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("mine"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("posts"), "?", ExpressionUtils.binary(ExpressionUtils.field("tags"), "?", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("secret")))), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "==", ExpressionUtils.literal("admin"))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Space: {
+            name: "Space",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                orgId: {
+                    name: "orgId",
+                    type: "String"
+                },
+                level: {
+                    name: "level",
+                    type: "Int",
+                    attributes: [{ name: "@default", args: [{ name: "value", value: ExpressionUtils.literal(0) }] }] as readonly AttributeApplication[],
+                    default: 0 as FieldDefault
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "?", ExpressionUtils.binary(ExpressionUtils.field("orgId"), "==", ExpressionUtils.member(ExpressionUtils._this(), ["orgId"]))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "?", ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.binding("m"), ["orgId"]), "==", ExpressionUtils.member(ExpressionUtils._this(), ["orgId"])), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.binding("m"), ["role"]), "in", ExpressionUtils.array("String", [ExpressionUtils.literal("admin"), ExpressionUtils.literal("owner")]))), "m"), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), ">", ExpressionUtils.literal(5))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "?", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), "<", ExpressionUtils.literal(3))) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "!", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("banned"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "^", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("member"))), "&&", ExpressionUtils.binary(ExpressionUtils.call("currentModel"), "==", ExpressionUtils.literal("Space"))), "&&", ExpressionUtils.binary(ExpressionUtils.call("currentOperation"), "==", ExpressionUtils.literal("read"))), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), "==", ExpressionUtils.literal(4))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "?", ExpressionUtils.unary("!", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("member")))), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), "==", ExpressionUtils.literal(6))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.unary("!", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "?", ExpressionUtils.binary(ExpressionUtils.field("role"), "==", ExpressionUtils.literal("admin")))), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), "==", ExpressionUtils.literal(7))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["memberships"]), "!", ExpressionUtils.binary(ExpressionUtils.field("note"), "!=", ExpressionUtils.member(ExpressionUtils._this(), ["orgId"]))), "&&", ExpressionUtils.binary(ExpressionUtils.field("level"), "==", ExpressionUtils.literal(8))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Region: {
+            name: "Region",
+            fields: {
+                country: {
+                    name: "country",
+                    type: "String",
+                    id: true
+                },
+                code: {
+                    name: "code",
+                    type: "String",
+                    id: true
+                },
+                managerId: {
+                    name: "managerId",
+                    type: "String"
+                },
+                shops: {
+                    name: "shops",
+                    type: "Shop",
+                    array: true,
+                    relation: { opposite: "region" }
+                }
+            },
+            attributes: [
+                { name: "@@id", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("country"), ExpressionUtils.field("code")]) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("managerId"), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("shops"), "?", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("open"))) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("shops"), "^", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("closed"))), "&&", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["role"]), "==", ExpressionUtils.literal("admin"))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["country", "code"],
+            uniqueFields: {
+                country_code: { country: { type: "String" }, code: { type: "String" } }
+            }
+        },
+        Shop: {
+            name: "Shop",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                country: {
+                    name: "country",
+                    type: "String",
+                    optional: true,
+                    foreignKeyFor: [
+                        "region"
+                    ] as readonly string[]
+                },
+                regionCode: {
+                    name: "regionCode",
+                    type: "String",
+                    optional: true,
+                    foreignKeyFor: [
+                        "region"
+                    ] as readonly string[]
+                },
+                region: {
+                    name: "region",
+                    type: "Region",
+                    optional: true,
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("country"), ExpressionUtils.field("regionCode")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("country"), ExpressionUtils.field("code")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "shops", fields: ["country", "regionCode"], references: ["country", "code"] }
+                },
+                name: {
+                    name: "name",
+                    type: "String"
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.field("region"), ["managerId"]), "==", ExpressionUtils.member(ExpressionUtils.call("auth"), ["id"])) }] },
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.field("region"), "==", ExpressionUtils._null()), "&&", ExpressionUtils.binary(ExpressionUtils.field("name"), "==", ExpressionUtils.literal("free"))) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Timed: {
+            name: "Timed",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                expiresAt: {
+                    name: "expiresAt",
+                    type: "DateTime"
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.field("expiresAt"), ">", ExpressionUtils.call("now")) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        }
+    } as const;
+    enums = {
+        Visibility: {
+            name: "Visibility",
+            values: {
+                PRIVATE: "PRIVATE",
+                TEAM: "TEAM",
+                PUBLIC: "PUBLIC"
             }
         }
     } as const;

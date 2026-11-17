@@ -162,8 +162,10 @@ function columnParam(column: string): string {
   return /^[a-z_][a-z0-9_]*$/.test(column) ? column : `"${column.replace(/"/g, '""')}"`
 }
 
+/** Environment variable, where the runtime has `process.env` (Node, Bun, Deno); undefined elsewhere. */
 function env(name: string): string | undefined {
-  return typeof process !== 'undefined' ? process.env?.[name] : undefined
+  const runtime = globalThis as { process?: { env?: Record<string, string | undefined> } }
+  return runtime.process?.env?.[name]
 }
 
 function json(status: number, body: unknown): Response {
