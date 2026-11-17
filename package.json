@@ -42,8 +42,7 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate": "zen generate --schema test/fixtures/schema.zmodel --output test/fixtures/generated",
-    "prepare": "npm run build"
+    "generate": "zen generate --schema test/fixtures/schema.zmodel --output test/fixtures/generated"
   },
   "peerDependencies": {
     "@zenstackhq/schema": "^3.0.0"
