@@ -1,0 +1,105 @@
+datasource db {
+  provider = 'postgresql'
+}
+
+plugin policy {
+  provider = '@zenstackhq/plugin-policy'
+}
+
+model User {
+  id       String    @id
+  teamId   String
+  name     String
+  email    String
+  role     String    @default('member')
+  secret   String    @omit
+  phone    String?   @allow('read', auth().id == id)
+  projects Project[]
+  docs     Doc[]
+
+  @@allow('read', auth().teamId == teamId)
+  @@allow('all', auth().id == id)
+}
+
+model Project {
+  id        String  @id
+  ownerId   String
+  owner     User    @relation(fields: [ownerId], references: [id])
+  published Boolean @default(false)
+  tasks     Task[]
+
+  @@deny('all', auth() == null)
+  @@allow('read', published)
+  @@allow('all', auth().id == ownerId)
+}
+
+model Task {
+  id        String   @id
+  projectId String   @map('project_id')
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title     String
+  createdAt DateTime @default(now()) @map('created_at')
+  comments  Comment[]
+
+  @@map('tasks')
+  @@allow('all', auth().id == project.ownerId)
+  @@allow('read', auth().role == 'admin')
+}
+
+model Comment {
+  id     String @id
+  taskId String
+  task   Task   @relation(fields: [taskId], references: [id])
+  body   String
+
+  @@allow('read', auth().id == task.project.ownerId || !(task.title == 'x'))
+}
+
+model Doc {
+  id       String   @id
+  ownerId  String?
+  owner    User?    @relation(fields: [ownerId], references: [id])
+  archived Boolean?
+  status   String   @default('draft')
+
+  @@allow('read', auth() == owner)
+  @@allow('read', status in ['public', 'shared'] && !(owner.name == 'x'))
+  @@deny('read', archived)
+}
+
+model Team {
+  id   String    @id
+  name String
+  lead TeamLead?
+
+  @@allow('read', lead.userId == auth().id)
+}
+
+model TeamLead {
+  id     String @id
+  teamId String @unique
+  team   Team   @relation(fields: [teamId], references: [id])
+  userId String
+
+  @@allow('read', true)
+}
+
+model Folder {
+  id    String       @id
+  items FolderItem[]
+
+  @@allow('read', items?[name == 'x'])
+}
+
+model FolderItem {
+  id       String @id
+  folderId String
+  folder   Folder @relation(fields: [folderId], references: [id])
+  name     String
+
+  @@allow('read', true)
+}
+
+model Locked {
+  id String @id
+}

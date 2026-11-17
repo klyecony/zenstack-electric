@@ -1,0 +1,109 @@
+import { describe, expect, test } from 'vitest'
+import { AccessError, columnMap, createReadAccess } from '../src/index.js'
+import { schema } from './fixtures/generated/schema.js'
+
+const access = createReadAccess(schema)
+const u1 = { id: 'u1', teamId: 't1', role: 'member' }
+
+function code(fn: () => unknown): string | undefined {
+  try {
+    fn()
+  } catch (err) {
+    if (err instanceof AccessError) return err.code
+    throw err
+  }
+  return undefined
+}
+
+describe('report', () => {
+  test('lists models that cannot be synced, with a reason', () => {
+    const folder = access.report.find((r) => r.model === 'Folder')
+    expect(folder).toEqual({ model: 'Folder', readable: false, reason: expect.stringContaining('collection predicates') })
+    expect(access.report.find((r) => r.model === 'Task')).toEqual({ model: 'Task', readable: true })
+  })
+})
+
+describe('tables and columns', () => {
+  test('uses @@map and @map names', () => {
+    const shape = access.resolve('Task', u1)
+    expect(shape.table).toBe('tasks')
+    expect(shape.columns).toEqual(['id', 'project_id', 'title', 'created_at'])
+  })
+
+  test('quotes mixed-case table names for Electric', () => {
+    expect(access.resolve('Project', u1).table).toBe('"Project"')
+  })
+
+  test('@omit fields are never selectable', () => {
+    expect(code(() => access.resolve('User', u1, { select: ['secret'] }))).toBe('BAD_REQUEST')
+  })
+
+  test('fields with field-level read policies need an explicit select without them', () => {
+    expect(code(() => access.resolve('User', u1))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('User', u1, { select: ['phone'] }))).toBe('BAD_REQUEST')
+    expect(access.resolve('User', u1, { select: ['name'] }).columns).toEqual(['id', 'name'])
+  })
+
+  test('id fields are always included', () => {
+    expect(access.resolve('Task', u1, { select: ['title'] }).columns).toEqual(['id', 'title'])
+  })
+
+  test('relations and unknown fields are rejected', () => {
+    expect(code(() => access.resolve('Task', u1, { select: ['project'] }))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('Task', u1, { select: ['nope'] }))).toBe('BAD_REQUEST')
+  })
+
+  test('columnMap maps database columns back to fields', () => {
+    expect(columnMap(schema, 'Task')).toEqual({ id: 'id', project_id: 'projectId', title: 'title', created_at: 'createdAt' })
+  })
+})
+
+describe('row filters', () => {
+  test('relation hops become IN subqueries', () => {
+    const shape = access.resolve('Task', u1)
+    expect(shape.where).toBe('"project_id" IN (SELECT "id" FROM "Project" WHERE "ownerId" = $1)')
+    expect(shape.params).toEqual(['u1'])
+  })
+
+  test('auth-only conditions fold away', () => {
+    expect(access.resolve('Task', { id: 'a', role: 'admin' }).where).toBeUndefined()
+  })
+
+  test('@@deny with auth() == null blocks anonymous users entirely', () => {
+    expect(code(() => access.resolve('Project', null))).toBe('DENIED')
+  })
+
+  test('models without read rules are denied', () => {
+    expect(code(() => access.resolve('Locked', u1))).toBe('DENIED')
+  })
+
+  test('unknown models', () => {
+    expect(code(() => access.resolve('Nope', u1))).toBe('NOT_FOUND')
+  })
+
+  test('unsupported policies are refused, not guessed', () => {
+    expect(code(() => access.resolve('Folder', u1))).toBe('UNSUPPORTED')
+    // Team.lead is held by TeamLead; anonymous users would need "teams without a lead"
+    expect(code(() => access.resolve('Team', null))).toBe('UNSUPPORTED')
+    expect(access.resolve('Team', u1).where).toBe('"id" IN (SELECT "teamId" FROM "TeamLead" WHERE "userId" = $1)')
+  })
+
+  test('client filters are AND-ed and parameterized', () => {
+    const shape = access.resolve('Task', u1, { where: { projectId: 'p1' } })
+    expect(shape.where).toBe('"project_id" IN (SELECT "id" FROM "Project" WHERE "ownerId" = $1) AND "project_id" = $2')
+    expect(shape.params).toEqual(['u1', 'p1'])
+  })
+
+  test('client filters are validated', () => {
+    expect(code(() => access.resolve('Task', u1, { where: { title: 5 } }))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('Task', u1, { where: { title: { contains: 'x' } } }))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('User', u1, { select: ['name'], where: { secret: 's' } }))).toBe('BAD_REQUEST')
+    expect(code(() => access.resolve('Task', u1, { where: { project: 'p1' } }))).toBe('BAD_REQUEST')
+  })
+
+  test('values never end up in the SQL text', () => {
+    const shape = access.resolve('Task', { id: `x' OR 1=1 --`, role: 'member' }, { where: { title: `"; DROP TABLE x` } })
+    expect(shape.where).not.toContain('OR 1=1')
+    expect(shape.where).not.toContain('DROP')
+  })
+})

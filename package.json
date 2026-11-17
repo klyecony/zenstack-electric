@@ -1,0 +1,54 @@
+{
+  "name": "zenstack-electric",
+  "version": "0.1.0",
+  "type": "module",
+  "devDependencies": {
+    "@electric-sql/client": "^1.5.28",
+    "@electric-sql/pglite": "^0.5.16",
+    "@types/node": "^26.6.6",
+    "@zenstackhq/cli": "^3.10.2",
+    "@zenstackhq/orm": "^3.10.2",
+    "@zenstackhq/plugin-policy": "^3.10.2",
+    "@zenstackhq/schema": "^3.10.2",
+    "kysely-pglite-dialect": "^1.4.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.0"
+  },
+  "description": "Electric shapes whose rows and columns follow your ZenStack access policies",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "default": "./dist/server/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "generate": "zen generate --schema test/fixtures/schema.zmodel --output test/fixtures/generated",
+    "prepare": "npm run build"
+  },
+  "peerDependencies": {
+    "@zenstackhq/schema": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
