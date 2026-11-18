@@ -34,6 +34,14 @@
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"
     },
+    "./plugin": {
+      "types": "./dist/plugin/index.d.ts",
+      "default": "./dist/plugin/index.js"
+    },
+    "./tanstack-db": {
+      "types": "./dist/tanstack-db/index.d.ts",
+      "default": "./dist/tanstack-db/index.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -54,7 +62,21 @@
     "test:mutations": "node test/mutations.mjs"
   },
   "peerDependencies": {
+    "@tanstack/db": "^1.0.0-rc.1.5",
+    "@tanstack/electric-db-collection": "^1.0.0-rc.1.5",
+    "@zenstackhq/orm": "^3.10.0",
     "@zenstackhq/schema": "^3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tanstack/db": {
+      "optional": true
+    },
+    "@tanstack/electric-db-collection": {
+      "optional": true
+    },
+    "@zenstackhq/orm": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=20"

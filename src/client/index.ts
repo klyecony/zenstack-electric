@@ -64,6 +64,10 @@ export type ShapeParts<Root, Merged> = [ShapePart<Root>, ...ShapePart[]] & {
 }
 
 export type ElectricClient<S extends SchemaDef> = {
+  /** The schema the client was created with. */
+  readonly schema: S
+  /** The client's options, with the URL made absolute. Adapters use them to reach the same server the same way. */
+  readonly options: ElectricClientOptions & { url: string }
   /**
    * The shapes to open for a model, always as a list.
    *
@@ -87,6 +91,8 @@ export function createElectricClient<S extends SchemaDef>(schema: S, options: El
   const url = absolute(options.url ?? '/api/electric')
 
   return {
+    schema,
+    options: { ...options, url },
     shapeOptions(model, args = {}) {
       const select = args.select
         ? Object.entries(args.select)

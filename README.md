@@ -9,7 +9,7 @@ Browser ── shapeOptions('Task') ──▶ your server ── table, columns,
                                     (electricHandler: policies → SQL)
 ```
 
-- **Reading only.** Electric is read-only. Writes go through your own API and the ZenStack client, so its policies apply as usual. A recipe for optimistic writes is [below](#writing-and-optimistic-updates).
+- **Electric reads, ZenStack writes.** Electric is read-only. Writes go through your API and the ZenStack client, so its policies apply as usual. With TanStack DB, the [adapter](#with-tanstack-db) does both: collections that read through Electric and write through ZenStack, with optimistic updates.
 - **Shapes live in your code.** A shape is a long-running query: pick a model and optionally `select` and `where`, the same way you would with `findMany`. The policy is always AND-ed on top, so a shape can never show more than the policy allows.
 - **Fails closed.** A policy the compiler can't translate makes that model unavailable for syncing, with a clear reason. It never falls back to a guessed filter.
 - **Matches ZenStack exactly.** The filters reproduce ZenStack's SQL semantics, including NULL handling and how `@@deny` rules combine. The test suite checks this against ZenStack's policy plugin on a real Postgres.
@@ -88,20 +88,28 @@ Every distinct combination of model, `select`, `where` and user is a separate sh
 
 ### With TanStack DB
 
+`zenstack-electric/tanstack-db` makes the options of a [TanStack DB](https://tanstack.com/db) collection from a model name. The id, the key (from the `@id` fields), the shapes and the write handlers all come from the schema:
+
+```sh
+npm install @tanstack/db @tanstack/electric-db-collection
+```
+
 ```ts
 import { createCollection } from '@tanstack/db'
-import { electricCollectionOptions } from '@tanstack/electric-db-collection'
+import { createElectricClient } from 'zenstack-electric/client'
+import { createCollectionOptions } from 'zenstack-electric/tanstack-db'
 
-const [tasks] = electric.shapeOptions('Task')
+const electric = createElectricClient(schema)
+const synced = createCollectionOptions(electric)
 
-export const taskCollection = createCollection(
-  electricCollectionOptions({
-    id: 'tasks',
-    getKey: (task) => task.id,
-    shapeOptions: tasks.options,
-  }),
-)
+export const taskCollection = createCollection(synced('Task'))
+export const teamCollection = createCollection(synced('User', { select: { name: true } }))
+export const projectTasks = createCollection(synced('Task', { where: { projectId: 'p1' } }))
 ```
+
+Rows are typed from the schema and the `select`. Reading works with the shape route alone. For writing, see [Writing and optimistic updates](#writing-and-optimistic-updates).
+
+Models that need several shapes are one collection too: `synced('Video')` opens every part and holds the joined rows, as ZenStack's `findMany` returns them.
 
 ### Models that need several shapes
 
@@ -123,7 +131,7 @@ parts.map((p) => [p.name, p.kind])
 | `sub` | a sub model's table, when you read the base model | the fields are left out |
 | `field` | one field with a field-level policy | the field is `null` |
 
-Open every entry and join the rows on the id with `mergeShapeRows`. The result is what ZenStack's `findMany` returns for that user:
+The [TanStack DB adapter](#with-tanstack-db) handles this for you. Without it, open every entry and join the rows on the id with `mergeShapeRows`. The result is what ZenStack's `findMany` returns for that user:
 
 ```ts
 import { mergeShapeRows } from 'zenstack-electric/client'
@@ -197,31 +205,44 @@ Electric cannot express them:
 
 ## Writing and optimistic updates
 
-This package doesn't handle writes. Write through your own API with the ZenStack client, and Electric will deliver the change to every shape that contains the row.
+Electric delivers every write to every shape that contains the row, whoever made it. For optimistic updates, the client also has to know when its own write has come back, so it can drop the optimistic row at the right moment. That takes the Postgres transaction id of the write.
 
-For optimistic updates, for example with TanStack DB, your API has to return the Postgres transaction id so the client knows when its change has come back through Electric. Read it inside the same transaction. Go through the query builder, because the policy plugin rejects raw SQL:
-
-```ts
-import { sql } from 'kysely'
-
-const txid = await db.$transaction(async (tx) => {
-  await tx.task.create({ data })
-  const row = await tx.$qb
-    .selectNoFrom(sql<string>`pg_current_xact_id()::xid::text`.as('txid'))
-    .executeTakeFirstOrThrow()
-  return Number(row.txid) // ::xid gives the 32-bit id Electric reports
-})
-```
+**Server.** Serve ZenStack's CRUD API (`RPCApiHandler`) as usual, and install `electricTxid` on the client of each request. It reads the transaction id inside the mutation's own transaction and hands it to you; put it in the `electric-txid` header:
 
 ```ts
-electricCollectionOptions({
-  // …
-  onInsert: async ({ transaction }) => {
-    const { txid } = await api.createTask(transaction.mutations[0].modified)
-    return { txid }
-  },
-})
+import { electricTxid, TXID_HEADER } from 'zenstack-electric/plugin'
+
+// Express, with ZenStack's middleware
+app.use(
+  '/api/model',
+  ZenStackMiddleware({
+    apiHandler: new RPCApiHandler({ schema }),
+    getClient: (req, res) =>
+      db.$setAuth(userOf(req)).$use(electricTxid((txid) => res.setHeader(TXID_HEADER, String(txid)))),
+  }),
+)
 ```
+
+When the API is on another origin than the page, add `electric-txid` to your CORS `exposedHeaders`.
+
+**Client.** Collections made with `createCollectionOptions` write through that API:
+
+```ts
+const synced = createCollectionOptions(electric) // API at /api/model, next to the shape route
+// or: createCollectionOptions(electric, { modelUrl: 'https://api.example.com/api/model' })
+
+taskCollection.insert({ id: crypto.randomUUID(), projectId, title: 'New', createdAt: new Date() })
+taskCollection.update(id, (task) => { task.title = 'Renamed' })
+taskCollection.delete(id)
+```
+
+- The change shows up at once. One TanStack DB transaction is sent as one ZenStack transaction (`$transaction/sequential`), also when it touches several collections made by the same `createCollectionOptions`.
+- It counts as saved once Electric has delivered that transaction. When the policies reject it, TanStack DB rolls it back.
+- Writes go out one after the other, in the order they were made.
+- `headers` and `fetchClient` of the Electric client are used for writes too.
+- For a polymorphic model, pass the discriminator (`kind: 'Video'`) in the row you insert, so the optimistic row is complete. It is not sent; ZenStack sets it.
+
+Without TanStack DB, read the id the same way and wait for it in your own client: `electricTxid` works with any API that runs on the ZenStack client.
 
 ## Operating notes
 

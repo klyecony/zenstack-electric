@@ -8,6 +8,8 @@ import { mergeParts, shapeParts, withEmptyLists } from '../core/parts.js';
 export function createElectricClient(schema, options = {}) {
     const url = absolute(options.url ?? '/api/electric');
     return {
+        schema,
+        options: { ...options, url },
         shapeOptions(model, args = {}) {
             const select = args.select
                 ? Object.entries(args.select)

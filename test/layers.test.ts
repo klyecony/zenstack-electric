@@ -23,6 +23,11 @@ const rules: Record<string, (spec: string) => boolean> = {
   // server and client: core plus their own files, never each other
   server: (spec) => spec.startsWith('./') || spec.startsWith('../core/') || spec === '@zenstackhq/schema',
   client: (spec) => spec.startsWith('./') || spec.startsWith('../core/') || spec === '@zenstackhq/schema',
+  // plugin: the only layer that runs inside the ZenStack client
+  plugin: (spec) => spec.startsWith('./') || spec.startsWith('../core/') || spec === '@zenstackhq/orm',
+  // tanstack-db: builds on the client, and is the only layer that knows TanStack DB
+  'tanstack-db': (spec) =>
+    spec.startsWith('./') || spec.startsWith('../core/') || spec.startsWith('../client/') || spec === '@zenstackhq/schema' || spec.startsWith('@tanstack/'),
 }
 
 test.each(Object.keys(rules))('%s only imports what it may', (layer) => {
