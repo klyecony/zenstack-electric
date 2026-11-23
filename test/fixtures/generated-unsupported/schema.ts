@@ -23,6 +23,11 @@ export class SchemaType implements SchemaDef {
                 name: {
                     name: "name",
                     type: "String"
+                },
+                agent: {
+                    name: "agent",
+                    type: "String",
+                    optional: true
                 }
             },
             attributes: [
@@ -476,6 +481,112 @@ export class SchemaType implements SchemaDef {
             },
             attributes: [
                 { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.call("contains", [ExpressionUtils.field("text"), ExpressionUtils.field("needle")]) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Secret: {
+            name: "Secret",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                key: {
+                    name: "key",
+                    type: "String"
+                },
+                folderId: {
+                    name: "folderId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "folder"
+                    ] as readonly string[]
+                },
+                folder: {
+                    name: "folder",
+                    type: "Folder",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("folderId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "secrets", fields: ["folderId"], references: ["id"] }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.literal(true) }] },
+                { name: "@@deny", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["agent"]), "!=", ExpressionUtils._null()), "&&", ExpressionUtils.call("has", [ExpressionUtils.member(ExpressionUtils.field("folder"), ["hiddenKeys"]), ExpressionUtils.field("key")])) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Note: {
+            name: "Note",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                key: {
+                    name: "key",
+                    type: "String"
+                },
+                folderId: {
+                    name: "folderId",
+                    type: "String",
+                    foreignKeyFor: [
+                        "folder"
+                    ] as readonly string[]
+                },
+                folder: {
+                    name: "folder",
+                    type: "Folder",
+                    attributes: [{ name: "@relation", args: [{ name: "fields", value: ExpressionUtils.array("String", [ExpressionUtils.field("folderId")]) }, { name: "references", value: ExpressionUtils.array("String", [ExpressionUtils.field("id")]) }] }] as readonly AttributeApplication[],
+                    relation: { opposite: "notes", fields: ["folderId"], references: ["id"] }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.binary(ExpressionUtils.call("has", [ExpressionUtils.member(ExpressionUtils.field("folder"), ["hiddenKeys"]), ExpressionUtils.field("key")]), "||", ExpressionUtils.binary(ExpressionUtils.member(ExpressionUtils.call("auth"), ["agent"]), "==", ExpressionUtils._null())) }] }
+            ] as readonly AttributeApplication[],
+            idFields: ["id"],
+            uniqueFields: {
+                id: { type: "String" }
+            }
+        },
+        Folder: {
+            name: "Folder",
+            fields: {
+                id: {
+                    name: "id",
+                    type: "String",
+                    id: true,
+                    attributes: [{ name: "@id" }] as readonly AttributeApplication[]
+                },
+                hiddenKeys: {
+                    name: "hiddenKeys",
+                    type: "String",
+                    array: true
+                },
+                secrets: {
+                    name: "secrets",
+                    type: "Secret",
+                    array: true,
+                    relation: { opposite: "folder" }
+                },
+                notes: {
+                    name: "notes",
+                    type: "Note",
+                    array: true,
+                    relation: { opposite: "folder" }
+                }
+            },
+            attributes: [
+                { name: "@@allow", args: [{ name: "operation", value: ExpressionUtils.literal("read") }, { name: "condition", value: ExpressionUtils.literal(true) }] }
             ] as readonly AttributeApplication[],
             idFields: ["id"],
             uniqueFields: {

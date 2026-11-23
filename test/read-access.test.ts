@@ -41,12 +41,38 @@ describe('what cannot be translated is refused with a reason', () => {
     ['BoxNested', 'outer row'],
     ['Leaf', 'across relations'],
     ['Phrase', 'must be a literal or come from auth()'],
+    ['Secret', 'must be a literal or come from auth()'],
+    ['Note', 'must be a literal or come from auth()'],
   ])('%s: %s', (model, text) => {
     expect(reason(model)).toContain(text)
   })
 
   test('the models around them stay readable', () => {
-    for (const model of ['User', 'Item', 'Branch', 'Tree']) expect(reason(model)).toBe('READABLE')
+    for (const model of ['User', 'Item', 'Branch', 'Tree', 'Folder']) expect(reason(model)).toBe('READABLE')
+  })
+})
+
+describe('auth() fields that shapes are read without (absentAuthFields)', () => {
+  const withoutAgent = createReadAccess(unsupported, { absentAuthFields: ['agent'] })
+  const person = { id: 'u1', name: 'Anna' }
+
+  test('a rule that only applies with them set drops out, untranslatable or not', () => {
+    const readable = (model: string) => withoutAgent.report.find((r) => r.model === model)?.readable
+    expect(readable('Secret')).toBe(true)
+    expect(readable('Note')).toBe(true)
+    // what does not depend on them is still refused
+    expect(readable('Phrase')).toBe(false)
+  })
+
+  test('leaves no trace in the shape', () => {
+    expect(withoutAgent.resolve('Secret', person).where).toBeUndefined()
+    expect(withoutAgent.resolve('Note', person).where).toBeUndefined()
+  })
+
+  test('refuses an auth() that has one of them set', () => {
+    expect(code(() => withoutAgent.resolve('Secret', { ...person, agent: 'claude' }))).toBe('DENIED')
+    expect(code(() => withoutAgent.resolve('Folder', { ...person, agent: 'claude' }))).toBe('DENIED')
+    expect(withoutAgent.resolve('Folder', { ...person, agent: null }).where).toBeUndefined()
   })
 })
 

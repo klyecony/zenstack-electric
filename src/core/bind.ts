@@ -336,7 +336,8 @@ function bindAuthQuant(cond: Extract<Cond, { k: 'authQuant' }>, env: Env): Bound
 // values
 
 /** SQL comparison of two known values, including NULL semantics. */
-function compareValues(a: SqlValue | null, op: CmpOp, b: SqlValue | null): Tri {
+/** ZenStack's comparison of two known values; NULL for an ordering comparison with null. */
+export function compareValues(a: SqlValue | null, op: CmpOp, b: SqlValue | null): Tri {
   if (a === null || b === null) {
     if (op === '==') return a === null && b === null
     if (op === '!=') return !(a === null && b === null)

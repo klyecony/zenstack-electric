@@ -10,8 +10,10 @@ plugin policy {
 }
 
 model User {
-  id   String @id
-  name String
+  id    String  @id
+  name  String
+  /// set only for an app acting for the user; see Secret
+  agent String?
 
   @@allow('all', auth().id == id)
 }
@@ -142,4 +144,36 @@ model Phrase {
   needle String
 
   @@allow('read', contains(text, needle))
+}
+
+// a rule only for apps acting for a user, with a part that cannot be translated
+// (a field as the argument of has()): refused, unless shapes are read without
+// `auth().agent` (absentAuthFields)
+model Secret {
+  id       String @id
+  key      String
+  folderId String
+  folder   Folder @relation(fields: [folderId], references: [id])
+
+  @@allow('read', true)
+  @@deny('read', auth().agent != null && has(folder.hiddenKeys, key))
+}
+
+// the same, with the translatable part first and under ||
+model Note {
+  id       String @id
+  key      String
+  folderId String
+  folder   Folder @relation(fields: [folderId], references: [id])
+
+  @@allow('read', has(folder.hiddenKeys, key) || auth().agent == null)
+}
+
+model Folder {
+  id         String   @id
+  hiddenKeys String[]
+  secrets    Secret[]
+  notes      Note[]
+
+  @@allow('read', true)
 }

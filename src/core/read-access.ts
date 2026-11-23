@@ -1,6 +1,6 @@
 import type { FieldDef, SchemaDef } from '@zenstackhq/schema'
 import { fieldCondition, modelCondition, onColumn } from './bind.js'
-import { PolicyCompiler } from './compile.js'
+import { PolicyCompiler, type CompilerOptions } from './compile.js'
 import { and, not, toWhere, type Bound, type SqlValue } from './emit.js'
 import { AccessError, UnsupportedPolicyError } from './errors.js'
 import { shapeParts, type ShapePartInfo } from './parts.js'
@@ -43,6 +43,8 @@ export type ResolvedShape = {
   params: string[]
 }
 
+export type ReadAccessOptions = CompilerOptions
+
 export type ModelReport = { model: string; readable: true } | { model: string; readable: false; reason: string }
 
 export type ReadAccess = {
@@ -59,8 +61,8 @@ export type ReadAccess = {
  * constructs the compiler does not know are reported and refused, never
  * served with a guessed filter.
  */
-export function createReadAccess(schema: SchemaDef): ReadAccess {
-  const compiler = new PolicyCompiler(schema)
+export function createReadAccess(schema: SchemaDef, options: ReadAccessOptions = {}): ReadAccess {
+  const compiler = new PolicyCompiler(schema, options)
   const blocked = new Map<string, string>()
   for (const name of Object.keys(schema.models)) {
     const reason = whyBlocked(compiler, name)
@@ -89,6 +91,13 @@ export function createReadAccess(schema: SchemaDef): ReadAccess {
     parts: (model, select) => shapeParts(schema, model, select),
     resolve(model, auth, request = {}) {
       if (!schema.models[model]) throw new AccessError('NOT_FOUND', `Unknown model "${model}"`)
+      // the policies were compiled with these fields null: a user with one set would get the wrong rows
+      for (const field of compiler.absentAuthFields) {
+        const value = auth != null && typeof auth === 'object' ? (auth as Record<string, unknown>)[field] : undefined
+        if (value != null) {
+          throw new AccessError('DENIED', `auth().${field} is set, but shapes are read without it (absentAuthFields)`)
+        }
+      }
       requireReadable(model)
 
       const parts = shapeParts(schema, model, request.select)
