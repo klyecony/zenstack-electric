@@ -8,6 +8,12 @@ export type ElectricHandlerOptions = {
      * when nobody is signed in. Policies may use any field of it.
      */
     getAuth: (request: Request) => unknown | Promise<unknown>;
+    /**
+     * Fields of `auth()` that `getAuth` never returns, e.g. `['agent']` when
+     * apps acting for a user never read shapes. Rules that only apply with them
+     * set drop out, so they need not be translatable (see `CompilerOptions`).
+     */
+    absentAuthFields?: readonly string[];
     /** Electric base URL. Default: `ELECTRIC_URL`. `/v1/shape` is appended when missing. */
     electricUrl?: string;
     /** Electric secret. Default: `ELECTRIC_SECRET`. */

@@ -1,4 +1,5 @@
 import type { SchemaDef } from '@zenstackhq/schema';
+import { type CompilerOptions } from './compile.js';
 import { type ShapePartInfo } from './parts.js';
 /** Simple filter on the model's fields: equality, `null`, or `{ in: [...] }`, all AND-ed. */
 export type ShapeWhere = Record<string, unknown>;
@@ -23,6 +24,7 @@ export type ResolvedShape = {
     /** values for `$1`, `$2`, ... in `where` */
     params: string[];
 };
+export type ReadAccessOptions = CompilerOptions;
 export type ModelReport = {
     model: string;
     readable: true;
@@ -44,5 +46,5 @@ export type ReadAccess = {
  * constructs the compiler does not know are reported and refused, never
  * served with a guessed filter.
  */
-export declare function createReadAccess(schema: SchemaDef): ReadAccess;
+export declare function createReadAccess(schema: SchemaDef, options?: ReadAccessOptions): ReadAccess;
 //# sourceMappingURL=read-access.d.ts.map

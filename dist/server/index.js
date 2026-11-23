@@ -40,7 +40,7 @@ const DROP_HEADERS = new Set([
  * policies.
  */
 export function electricHandler(options) {
-    const access = createReadAccess(options.schema);
+    const access = createReadAccess(options.schema, { absentAuthFields: options.absentAuthFields ?? [] });
     const unreadable = access.report.filter((r) => !r.readable);
     if (unreadable.length > 0) {
         ;

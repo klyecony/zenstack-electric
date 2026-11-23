@@ -307,7 +307,8 @@ function bindAuthQuant(cond, env) {
 // ---------------------------------------------------------------------------
 // values
 /** SQL comparison of two known values, including NULL semantics. */
-function compareValues(a, op, b) {
+/** ZenStack's comparison of two known values; NULL for an ordering comparison with null. */
+export function compareValues(a, op, b) {
     if (a === null || b === null) {
         if (op === '==')
             return a === null && b === null;
