@@ -60,6 +60,21 @@ For each request the handler:
 
 At startup the handler logs every model that cannot be synced, with the reason. Pass `onUnreadableModels` to handle that list yourself.
 
+### Rules for callers that never read shapes
+
+Some `auth()` fields are never set when shapes are read, e.g. an `agent` for an app acting for a user, which goes through the ORM instead. Declare them, and rules that only apply with them set drop out while compiling: the rest of such a rule then need not be translatable.
+
+```ts
+electricHandler({ schema, getAuth, absentAuthFields: ['agent'] })
+```
+
+```zmodel
+// refused without the option (a field as the argument of has()), readable with it
+@@deny('read', auth().agent != null && has(template.hiddenKeys, key))
+```
+
+The fields are `null` while compiling, `false && …` and `true || …` are decided there. A request whose `auth()` has one of them set is refused with `DENIED`, so a wrong `getAuth` gets no rows instead of too many. `createReadAccess(schema, { absentAuthFields })` takes the same option.
+
 ## Client
 
 ```ts

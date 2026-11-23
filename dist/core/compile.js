@@ -1,3 +1,4 @@
+import { compareValues } from './bind.js';
 import { UnsupportedPolicyError } from './errors.js';
 import { columnInfo, requireField, requireModel, resolveChain, resolvePath, resolveRelation } from './schema-info.js';
 /**
@@ -15,8 +16,10 @@ export class PolicyCompiler {
     schema;
     cache = new Map();
     inProgress = new Set();
-    constructor(schema) {
+    absentAuthFields;
+    constructor(schema, options = {}) {
         this.schema = schema;
+        this.absentAuthFields = new Set(options.absentAuthFields ?? []);
     }
     /** The compiled rules of `model` for `operation`. Throws `UnsupportedPolicyError`. */
     policy(model, operation = 'read') {
@@ -142,8 +145,10 @@ class Ctx {
                 if (typeof expr.value === 'boolean')
                     return { k: 'const', value: expr.value };
                 throw new UnsupportedPolicyError(`non-boolean literal used as condition: ${JSON.stringify(expr.value)}`);
-            case 'unary':
-                return { k: 'not', item: this.cond(expr.operand) };
+            case 'unary': {
+                const item = this.cond(expr.operand);
+                return item.k === 'const' ? { k: 'const', value: !item.value } : { k: 'not', item };
+            }
             case 'binary':
                 return this.binary(expr);
             case 'field':
@@ -165,9 +170,9 @@ class Ctx {
     binary(expr) {
         const { left, op, right } = expr;
         if (op === '&&')
-            return { k: 'and', items: [this.cond(left), this.cond(right)] };
+            return this.junction('and', left, right);
         if (op === '||')
-            return { k: 'or', items: [this.cond(left), this.cond(right)] };
+            return this.junction('or', left, right);
         if (op === '?' || op === '!' || op === '^')
             return this.collection(expr);
         if (op === 'in')
@@ -179,7 +184,39 @@ class Ctx {
         const l = this.operand(left);
         const r = this.operand(right);
         this.checkComparison(l, op, r);
+        // known on both sides (an absent auth() field against null): decided now
+        const known = constantValue(l) !== undefined && constantValue(r) !== undefined;
+        const value = known ? compareValues(constantValue(l), op, constantValue(r)) : null;
+        if (typeof value === 'boolean')
+            return { k: 'const', value };
         return { k: 'cmp', op: op, left: l, right: r };
+    }
+    /**
+     * `a && b`, `a || b`. A side that decides it alone (false for &&, true for
+     * ||, e.g. from an absent auth() field) leaves the other side out, which then
+     * need not be translatable.
+     */
+    junction(k, left, right) {
+        const decisive = k === 'or';
+        const decides = (cond) => cond.k === 'const' && cond.value === decisive;
+        let l;
+        try {
+            l = this.cond(left);
+        }
+        catch (err) {
+            if (!(err instanceof UnsupportedPolicyError))
+                throw err;
+            const r = this.cond(right);
+            if (decides(r))
+                return r;
+            throw err;
+        }
+        if (decides(l))
+            return l;
+        const r = this.cond(right);
+        if (decides(r))
+            return r;
+        return { k, items: [l, r] };
     }
     checkComparison(l, op, r) {
         const ordering = op !== '==' && op !== '!=';
@@ -448,8 +485,11 @@ class Ctx {
     }
     member(expr) {
         const { receiver, members } = expr;
-        if (isAuthCall(receiver))
+        if (isAuthCall(receiver)) {
+            if (this.compiler.absentAuthFields.has(members[0]))
+                return { k: 'null' };
             return { k: 'auth', members: [...members] };
+        }
         if (receiver.kind === 'this')
             return this.rootField(members);
         if (receiver.kind === 'binding') {
@@ -490,6 +530,14 @@ class Ctx {
 }
 // ---------------------------------------------------------------------------
 // helpers
+/** The value of an operand known while compiling; undefined for columns and auth() values. */
+function constantValue(operand) {
+    if (operand.k === 'null')
+        return null;
+    if (operand.k === 'literal')
+        return operand.value;
+    return undefined;
+}
 function isAuthCall(expr) {
     return expr.kind === 'call' && expr.function === 'auth';
 }

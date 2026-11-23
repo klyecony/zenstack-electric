@@ -1,4 +1,5 @@
 import type { AttributeApplication, Expression, SchemaDef } from '@zenstackhq/schema'
+import { compareValues } from './bind.js'
 import { UnsupportedPolicyError } from './errors.js'
 import type { CmpOp, CompiledPolicy, Cond, Operand, Operation, Quantifier } from './ir.js'
 import { columnInfo, requireField, requireModel, resolveChain, resolvePath, resolveRelation, type Column } from './schema-info.js'
@@ -15,12 +16,30 @@ const QUANT: Record<string, Quantifier> = { '?': 'some', '!': 'all', '^': 'none'
 const OPERATIONS = new Set<string>(['read', 'create', 'update', 'delete'])
 const ARRAY_ELEMENT_TYPES = new Set(['String', 'Int', 'Float', 'Boolean', 'BigInt'])
 
+export type CompilerOptions = {
+  /**
+   * Fields of `auth()` that are never set when shapes are read, e.g. `agent`
+   * when only people's browsers read shapes and apps acting for them go
+   * through the ORM. They are `null` while compiling, so a rule that only
+   * applies with them set (`auth().agent != null && ...`) drops out and the
+   * rest of it need not be translatable. `resolve` refuses an `auth()` that
+   * has one of them.
+   */
+  absentAuthFields?: readonly string[]
+}
+
 /** Compiles and caches the policies of all models; `check()` makes models depend on each other. */
 export class PolicyCompiler {
   private readonly cache = new Map<string, CompiledPolicy | UnsupportedPolicyError>()
   private readonly inProgress = new Set<string>()
+  readonly absentAuthFields: ReadonlySet<string>
 
-  constructor(readonly schema: SchemaDef) {}
+  constructor(
+    readonly schema: SchemaDef,
+    options: CompilerOptions = {},
+  ) {
+    this.absentAuthFields = new Set(options.absentAuthFields ?? [])
+  }
 
   /** The compiled rules of `model` for `operation`. Throws `UnsupportedPolicyError`. */
   policy(model: string, operation: Operation = 'read'): CompiledPolicy {
@@ -142,8 +161,10 @@ class Ctx {
       case 'literal':
         if (typeof expr.value === 'boolean') return { k: 'const', value: expr.value }
         throw new UnsupportedPolicyError(`non-boolean literal used as condition: ${JSON.stringify(expr.value)}`)
-      case 'unary':
-        return { k: 'not', item: this.cond(expr.operand) }
+      case 'unary': {
+        const item = this.cond(expr.operand)
+        return item.k === 'const' ? { k: 'const', value: !item.value } : { k: 'not', item }
+      }
       case 'binary':
         return this.binary(expr)
       case 'field':
@@ -165,8 +186,8 @@ class Ctx {
 
   private binary(expr: Extract<Expression, { kind: 'binary' }>): Cond {
     const { left, op, right } = expr
-    if (op === '&&') return { k: 'and', items: [this.cond(left), this.cond(right)] }
-    if (op === '||') return { k: 'or', items: [this.cond(left), this.cond(right)] }
+    if (op === '&&') return this.junction('and', left, right)
+    if (op === '||') return this.junction('or', left, right)
     if (op === '?' || op === '!' || op === '^') return this.collection(expr)
     if (op === 'in') return this.inList(left, right)
     if (!CMP_OPS.has(op)) throw new UnsupportedPolicyError(`operator "${op}" is not supported`)
@@ -176,7 +197,34 @@ class Ctx {
     const l = this.operand(left)
     const r = this.operand(right)
     this.checkComparison(l, op as CmpOp, r)
+    // known on both sides (an absent auth() field against null): decided now
+    const known = constantValue(l) !== undefined && constantValue(r) !== undefined
+    const value = known ? compareValues(constantValue(l)!, op as CmpOp, constantValue(r)!) : null
+    if (typeof value === 'boolean') return { k: 'const', value }
     return { k: 'cmp', op: op as CmpOp, left: l, right: r }
+  }
+
+  /**
+   * `a && b`, `a || b`. A side that decides it alone (false for &&, true for
+   * ||, e.g. from an absent auth() field) leaves the other side out, which then
+   * need not be translatable.
+   */
+  private junction(k: 'and' | 'or', left: Expression, right: Expression): Cond {
+    const decisive = k === 'or'
+    const decides = (cond: Cond) => cond.k === 'const' && cond.value === decisive
+    let l: Cond
+    try {
+      l = this.cond(left)
+    } catch (err) {
+      if (!(err instanceof UnsupportedPolicyError)) throw err
+      const r = this.cond(right)
+      if (decides(r)) return r
+      throw err
+    }
+    if (decides(l)) return l
+    const r = this.cond(right)
+    if (decides(r)) return r
+    return { k, items: [l, r] }
   }
 
   private checkComparison(l: Operand, op: CmpOp, r: Operand): void {
@@ -442,7 +490,10 @@ class Ctx {
 
   private member(expr: Extract<Expression, { kind: 'member' }>): Operand {
     const { receiver, members } = expr
-    if (isAuthCall(receiver)) return { k: 'auth', members: [...members] }
+    if (isAuthCall(receiver)) {
+      if (this.compiler.absentAuthFields.has(members[0]!)) return { k: 'null' }
+      return { k: 'auth', members: [...members] }
+    }
     if (receiver.kind === 'this') return this.rootField(members)
     if (receiver.kind === 'binding') {
       const binding = this.bindings.get(receiver.name)
@@ -485,6 +536,13 @@ class Ctx {
 
 // ---------------------------------------------------------------------------
 // helpers
+
+/** The value of an operand known while compiling; undefined for columns and auth() values. */
+function constantValue(operand: Operand): string | number | boolean | null | undefined {
+  if (operand.k === 'null') return null
+  if (operand.k === 'literal') return operand.value
+  return undefined
+}
 
 function isAuthCall(expr: Expression): boolean {
   return expr.kind === 'call' && expr.function === 'auth'

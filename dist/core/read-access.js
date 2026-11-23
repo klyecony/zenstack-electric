@@ -9,8 +9,8 @@ import { ancestors, columnOf, discriminator, electricTableName, hasFieldReadPoli
  * constructs the compiler does not know are reported and refused, never
  * served with a guessed filter.
  */
-export function createReadAccess(schema) {
-    const compiler = new PolicyCompiler(schema);
+export function createReadAccess(schema, options = {}) {
+    const compiler = new PolicyCompiler(schema, options);
     const blocked = new Map();
     for (const name of Object.keys(schema.models)) {
         const reason = whyBlocked(compiler, name);
@@ -39,6 +39,13 @@ export function createReadAccess(schema) {
         resolve(model, auth, request = {}) {
             if (!schema.models[model])
                 throw new AccessError('NOT_FOUND', `Unknown model "${model}"`);
+            // the policies were compiled with these fields null: a user with one set would get the wrong rows
+            for (const field of compiler.absentAuthFields) {
+                const value = auth != null && typeof auth === 'object' ? auth[field] : undefined;
+                if (value != null) {
+                    throw new AccessError('DENIED', `auth().${field} is set, but shapes are read without it (absentAuthFields)`);
+                }
+            }
             requireReadable(model);
             const parts = shapeParts(schema, model, request.select);
             const part = request.part === undefined ? parts[0] : parts.find((p) => p.name === request.part);

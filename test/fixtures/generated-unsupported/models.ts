@@ -22,3 +22,6 @@ export type Leaf = $ModelResult<$Schema, "Leaf">;
 export type Branch = $ModelResult<$Schema, "Branch">;
 export type Tree = $ModelResult<$Schema, "Tree">;
 export type Phrase = $ModelResult<$Schema, "Phrase">;
+export type Secret = $ModelResult<$Schema, "Secret">;
+export type Note = $ModelResult<$Schema, "Note">;
+export type Folder = $ModelResult<$Schema, "Folder">;
